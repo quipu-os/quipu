@@ -7,19 +7,26 @@
 
 use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
+use core::num::NonZeroU16;
 
-/// The place of an object in its pool.
+/// The place of an object in its pool. The first place has the number 1, so that
+/// a missing key needs no more memory than a key.
 pub(super) struct Key<T> {
-    place: u16,
+    number: NonZeroU16,
     kind: PhantomData<fn() -> T>,
 }
 
 impl<T> Key<T> {
-    const fn new(place: u16) -> Self {
+    /// Returns the key of a place, counted from 0.
+    fn new(place: u16) -> Self {
         Self {
-            place,
+            number: NonZeroU16::MIN.saturating_add(place),
             kind: PhantomData,
         }
+    }
+
+    fn place(self) -> usize {
+        usize::from(self.number.get().wrapping_sub(1))
     }
 }
 
@@ -34,7 +41,7 @@ impl<T> Copy for Key<T> {}
 
 impl<T> PartialEq for Key<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.place == other.place
+        self.number == other.number
     }
 }
 
@@ -42,7 +49,7 @@ impl<T> Eq for Key<T> {}
 
 impl<T> Debug for Key<T> {
     fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
-        self.place.fmt(formatter)
+        self.number.fmt(formatter)
     }
 }
 
@@ -68,11 +75,11 @@ impl<T, const SIZE: usize> Pool<T, SIZE> {
 
     /// Adds an object. Returns `None` when there is no free place.
     pub(super) fn add(&mut self, object: T) -> Option<Key<T>> {
-        let key = self.first_free.unwrap_or(Key::new(self.end));
-        let place = self.objects.get_mut(usize::from(key.place))?;
+        let key = self.first_free.unwrap_or_else(|| Key::new(self.end));
+        let place = self.objects.get_mut(key.place())?;
         *place = Some(object);
         if self.first_free.is_some() {
-            let next = self.next.get_mut(usize::from(key.place));
+            let next = self.next.get_mut(key.place());
             self.first_free = next.and_then(Option::take);
         } else {
             self.end = self.end.saturating_add(1);
@@ -85,11 +92,8 @@ impl<T, const SIZE: usize> Pool<T, SIZE> {
     }
 
     pub(super) fn remove(&mut self, key: Key<T>) -> Option<T> {
-        let object = self
-            .objects
-            .get_mut(usize::from(key.place))
-            .and_then(Option::take)?;
-        if let Some(next) = self.next.get_mut(usize::from(key.place)) {
+        let object = self.objects.get_mut(key.place()).and_then(Option::take)?;
+        if let Some(next) = self.next.get_mut(key.place()) {
             *next = self.first_free;
             self.first_free = Some(key);
         }
@@ -97,11 +101,11 @@ impl<T, const SIZE: usize> Pool<T, SIZE> {
     }
 
     pub(super) fn get(&self, key: Key<T>) -> Option<&T> {
-        self.objects.get(usize::from(key.place))?.as_ref()
+        self.objects.get(key.place())?.as_ref()
     }
 
     pub(super) fn get_mut(&mut self, key: Key<T>) -> Option<&mut T> {
-        self.objects.get_mut(usize::from(key.place))?.as_mut()
+        self.objects.get_mut(key.place())?.as_mut()
     }
 
     /// Returns the key of each object.

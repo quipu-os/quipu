@@ -58,7 +58,9 @@ impl ProgramFile {
         if number(2)? & 0xffff_ffff != 62 << 16 | 2 {
             return None;
         }
-        let start = number(3)?;
+        // The processor makes an error in the kernel when the address of the
+        // first instruction has a wrong form.
+        let start = number(3).filter(|start| PROGRAM_ADDRESSES.contains(start))?;
         let list = number(4)?;
         // The size of this head, the size of an entry and their number.
         let sizes = number(6)? >> 32;
@@ -179,6 +181,8 @@ mod tests {
             (0, 0x0001_0101_464c_457f, "32 bits"),
             (2, 0x0000_0001_003e_0003, "addresses are not fixed"),
             (2, 0x0000_0001_00b7_0002, "different processor"),
+            (3, 0x7fff_ffff_f000, "first instruction behind the end"),
+            (3, 1 << 63, "address that the processor does not have"),
             (4, 65, "list between two numbers"),
             (4, 0, "list in the head"),
             (4, u64::MAX - 7, "list behind the end"),

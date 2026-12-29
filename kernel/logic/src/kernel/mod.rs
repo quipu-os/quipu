@@ -19,6 +19,7 @@ use ::messages::call::{CallError, Index, Message, NEVER, Output, Request};
 use crate::machine::Machine;
 use crate::memory::{Memory, NoMemory, ProgramId};
 use crate::pages::Page;
+use crate::schedule::Schedule;
 
 pub use objects::{Context, General, INTERRUPTS, Objects};
 pub use programs::{StartError, StartFile, StartImage, StartScreen};
@@ -29,6 +30,7 @@ use objects::Access;
 #[derive(Debug)]
 pub struct Kernel<'kernel, M> {
     objects: &'kernel mut Objects,
+    schedule: Schedule,
     memory: Memory<'kernel>,
     machine: M,
     /// The top table of the memory map of the kernel.
@@ -44,22 +46,22 @@ pub struct Kernel<'kernel, M> {
 }
 
 /// What the processor does next.
-#[derive(Debug)]
-pub enum Next<'kernel> {
+#[derive(Clone, Copy, Debug)]
+pub enum Next {
     /// It runs a program.
-    Run(Run<'kernel>),
+    Run(Run),
     /// No program is ready. The processor waits for an interrupt, or until this
     /// time, or [`NEVER`].
     Wait(u64),
 }
 
 /// The program that runs next.
-#[derive(Debug)]
-pub struct Run<'kernel> {
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
     /// The number of the program.
     pub program: ProgramId,
     /// The registers of the program.
-    pub context: &'kernel Context,
+    pub context: Context,
     /// The top table of its memory map.
     pub map: Page,
     /// The number for its entries in the address cache of the processor (PCID).
@@ -93,6 +95,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     ) -> Self {
         Self {
             objects,
+            schedule: Schedule::new(),
             memory,
             machine,
             own_map,
@@ -118,7 +121,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     /// since the start in nanoseconds.
     pub fn pause(&mut self, context: Context, now: u64) {
         self.now = now;
-        self.objects.schedule.pause(now);
+        self.schedule.pause(now);
         if let Some(program) = self.running.and_then(|id| self.objects.program(id)) {
             program.context = context;
         }
@@ -156,12 +159,12 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
 
     /// Selects the program that runs next. `now` is the time since the start in
     /// nanoseconds.
-    pub fn next(&mut self, now: u64) -> Next<'_> {
+    pub fn next(&mut self, now: u64) -> Next {
         self.now = now;
         self.send_timers();
         self.running = None;
         let next_timer = self.next_timer;
-        let Some((slot, end)) = self.objects.schedule.choose(now) else {
+        let Some((slot, end)) = self.schedule.choose(now) else {
             return Next::Wait(next_timer);
         };
         let Some(Some(program)) = self.objects.programs.get_mut(slot) else {
@@ -171,7 +174,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
         self.running = Some(program.id);
         Next::Run(Run {
             program: program.id,
-            context: &program.context,
+            context: program.context,
             map: program.map.top(),
             cache_number: u64::try_from(slot).unwrap_or(0).saturating_add(1),
             new_map: core::mem::replace(&mut program.new_map, false),

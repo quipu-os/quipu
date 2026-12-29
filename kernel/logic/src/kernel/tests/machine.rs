@@ -222,8 +222,8 @@ impl Test {
     pub(super) fn context(&mut self, program: ProgramId) -> Option<Context> {
         for _ in 0..100 {
             let context = match self.kernel.next(self.now) {
-                Next::Run(run) if run.program == program => return Some(*run.context),
-                Next::Run(run) => *run.context,
+                Next::Run(run) if run.program == program => return Some(run.context),
+                Next::Run(run) => run.context,
                 Next::Wait(_) => return None,
             };
             self.now += TURN;

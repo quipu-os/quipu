@@ -762,7 +762,7 @@ fn endless_loop_does_not_stop_the_others_and_a_service_runs_first() {
         let super::super::Next::Run(run) = test.kernel.next(test.now) else {
             panic!("two programs are ready");
         };
-        let (program, context) = (run.program, *run.context);
+        let (program, context) = (run.program, run.context);
         order.push(program);
         if program == launcher {
             break;

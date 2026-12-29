@@ -6,8 +6,6 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, _rdtsc};
 use core::ptr;
 
-use kernel_logic::pages::Page;
-
 /// Writes one byte to a port of a device.
 ///
 /// # Safety
@@ -30,6 +28,32 @@ pub(super) unsafe fn read_port(port: u16) -> u8 {
     // SAFETY: The caller expects the effect of the read.
     unsafe {
         asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+/// Writes 4 bytes to a port of a device.
+///
+/// # Safety
+///
+/// The device must permit this value in its state of now.
+pub(super) unsafe fn write_port_32(port: u16, value: u32) {
+    // SAFETY: The caller promises that the device permits the value.
+    unsafe {
+        asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags));
+    }
+}
+
+/// Reads 4 bytes from a port of a device.
+///
+/// # Safety
+///
+/// A read can change the state of the device. The caller must expect this.
+pub(super) unsafe fn read_port_32(port: u16) -> u32 {
+    let value;
+    // SAFETY: The caller expects the effect of the read.
+    unsafe {
+        asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
     }
     value
 }
@@ -118,16 +142,85 @@ pub(super) fn pointer<T>(address: u64) -> *mut T {
     ptr::with_exposed_provenance_mut(address as usize)
 }
 
-/// Makes the processor use a different memory map.
+/// Makes the processor use a different memory map. `value` is the value for its
+/// register: the address of the top table, and the bits for the address cache.
 ///
 /// # Safety
 ///
 /// The map must have all code and data that the kernel uses after this, at the
 /// same addresses as before.
-pub(super) unsafe fn use_map(top: Page) {
+pub(super) unsafe fn use_map(value: u64) {
     // SAFETY: The caller promises that the new map has the necessary memory.
     unsafe {
-        asm!("mov cr3, {}", in(reg) top.address(), options(nostack, preserves_flags));
+        asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags));
+    }
+}
+
+/// Removes one address from the address cache of the processor.
+pub(super) fn forget_address(address: u64) {
+    // SAFETY: The processor reads the map again at the next use of the address.
+    unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) }
+}
+
+/// Reads the register with the basic functions of the processor (CR0).
+pub(super) fn basic_control() -> u64 {
+    let value;
+    // SAFETY: A read of this register has no effect.
+    unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) }
+    value
+}
+
+/// Writes the register with the basic functions of the processor (CR0).
+///
+/// # Safety
+///
+/// The change must not break the code of the kernel.
+pub(super) unsafe fn set_basic_control(value: u64) {
+    // SAFETY: The caller promises that the value is correct.
+    unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) }
+}
+
+/// Reads the register with the other functions of the processor (CR4).
+pub(super) fn control() -> u64 {
+    let value;
+    // SAFETY: A read of this register has no effect.
+    unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) }
+    value
+}
+
+/// Writes the register with the other functions of the processor (CR4).
+///
+/// # Safety
+///
+/// The processor must have each function, and the change must not break the code
+/// of the kernel.
+pub(super) unsafe fn set_control(value: u64) {
+    // SAFETY: The caller promises that the value is correct.
+    unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack, preserves_flags)) }
+}
+
+/// Forbids that the kernel uses the memory of a program by mistake. A program
+/// can switch this protection off with a flag, which stays until this function.
+///
+/// # Safety
+///
+/// The processor must have this protection (SMAP).
+pub(super) unsafe fn protect_program_memory() {
+    // SAFETY: The caller promises that the instruction exists.
+    unsafe { asm!("clac", options(nomem, nostack)) }
+}
+
+/// Puts zero into the four registers for data segments. The processor does not
+/// use them, but a program can write and read them.
+pub(super) fn clear_data_segments() {
+    // SAFETY: With 64 bits, the processor accepts 0 in these registers, and the
+    // kernel does not use them.
+    unsafe {
+        asm!(
+            "mov ds, {zero:x}", "mov es, {zero:x}", "mov fs, {zero:x}", "mov gs, {zero:x}",
+            zero = in(reg) 0,
+            options(nomem, nostack, preserves_flags),
+        );
     }
 }
 

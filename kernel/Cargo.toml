@@ -15,6 +15,7 @@ tests = []
 
 [target.'cfg(target_os = "none")'.dependencies]
 kernel-logic = { path = "logic" }
+messages = { path = "../libs/messages" }
 
 [lints]
 workspace = true

@@ -219,7 +219,7 @@ fn random_calls_never_break_the_kernel() {
             let programs = test.kernel.objects.programs.iter().flatten().count();
             let (program, mut context) = match test.kernel.next(test.now) {
                 Next::Run(run) if programs > 4 || run.program == launcher => {
-                    (run.program, *run.context)
+                    (run.program, run.context)
                 }
                 _ if programs == PROGRAMS => {
                     let first = test.kernel.objects.programs.iter().flatten().nth(1);

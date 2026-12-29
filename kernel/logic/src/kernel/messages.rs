@@ -521,11 +521,9 @@ impl<M: Machine> Kernel<'_, M> {
         if let Some(other) = same_level {
             other.state = State::Ready;
             let other = other.id;
-            self.objects
-                .schedule
-                .replace(level, id.slot(), other.slot());
+            self.schedule.replace(level, id.slot(), other.slot());
         } else {
-            self.objects.schedule.remove(level, id.slot());
+            self.schedule.remove(level, id.slot());
             if let Some(other) = other {
                 self.make_ready(other);
             }
@@ -537,7 +535,7 @@ impl<M: Machine> Kernel<'_, M> {
         if let Some(program) = self.objects.program(id) {
             program.state = State::Ready;
             let level = program.level;
-            self.objects.schedule.add(level, id.slot());
+            self.schedule.add(level, id.slot());
         }
     }
 

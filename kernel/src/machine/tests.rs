@@ -12,7 +12,7 @@ use super::memory::Memory;
 use super::processor::{address, map_address, pointer};
 use super::serial::log;
 use super::timer::{self, Timer};
-use super::{clock, limine, processor, stop_with_error};
+use super::{Ready, StartError, clock, processor, programs, stop_with_error};
 
 /// The test that this start does.
 #[derive(Clone, Copy)]
@@ -21,6 +21,7 @@ enum Test {
     LongStack,
     Map,
     NewPages,
+    NoLauncher,
     Panic,
     Registers,
     RunData,
@@ -32,15 +33,13 @@ enum Test {
 
 impl Test {
     /// Reads the name of the test from the command line.
-    fn selected() -> Self {
-        // SAFETY: No code took a page yet, and the text is not used after this
-        // function.
-        let line = unsafe { limine::command_line() }.unwrap_or("");
+    fn selected(line: &str) -> Self {
         match line.trim_start_matches("test=") {
             "bad-instruction" => Self::BadInstruction,
             "long-stack" => Self::LongStack,
             "map" => Self::Map,
             "new-pages" => Self::NewPages,
+            "no-launcher" => Self::NoLauncher,
             "panic" => Self::Panic,
             "registers" => Self::Registers,
             "run-data" => Self::RunData,
@@ -59,8 +58,13 @@ static mut DATA: [u8; 16] = [0xc3; 16]; // The instruction `ret`
 
 /// Does one test and stops. A test without a kernel error writes "TEST PASSED".
 #[expect(clippy::panic, reason = "a test checks the panic")]
-pub(super) fn run(memory: Memory, timer: &Timer) -> ! {
-    match Test::selected() {
+pub(super) fn run(ready: Ready) -> StartError {
+    let Ready {
+        memory,
+        timer,
+        files,
+    } = ready;
+    match Test::selected(files.command_line()) {
         Test::BadInstruction => {
             // SAFETY: `ud2` has only one effect: the processor calls the error
             // handler, which does not return.
@@ -72,6 +76,7 @@ pub(super) fn run(memory: Memory, timer: &Timer) -> ! {
         }
         Test::Map => check_map(&memory),
         Test::NewPages => check_new_pages(memory),
+        Test::NoLauncher => return programs::start(memory, timer, &files),
         Test::Panic => panic!("the test asked for a panic"),
         Test::Registers => {
             timer.set(SECOND / 1000);
@@ -90,7 +95,7 @@ pub(super) fn run(memory: Memory, timer: &Timer) -> ! {
             timer.wait_until(clock::now().saturating_add(2 * SECOND));
             log!("2 seconds end");
         }
-        Test::Timer => check_timer(timer),
+        Test::Timer => check_timer(&timer),
         Test::WriteCode => {
             let code: *mut u8 = pointer(address(&raw const super::memory::code_start));
             write_and_fail(code);

@@ -1,5 +1,15 @@
 [workspace]
-members = ["kernel", "kernel/logic", "libs/messages", "store", "xtask"]
+members = [
+    "kernel",
+    "kernel/logic",
+    "kernel/tests",
+    "launcher",
+    "libs/messages",
+    "libs/program",
+    "programs",
+    "store",
+    "xtask",
+]
 resolver = "3"
 
 [workspace.package]

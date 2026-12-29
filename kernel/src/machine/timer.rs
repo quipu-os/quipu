@@ -97,6 +97,11 @@ impl Timer {
 /// Handles the interrupt of the timer.
 pub(super) fn interrupt() {
     INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+    end_interrupt();
+}
+
+/// Tells the interrupt controller that the kernel has the interrupt.
+pub(super) fn end_interrupt() {
     // SAFETY: The controller waits for this write after each interrupt.
     unsafe { write_register(END_OF_INTERRUPT, 0) }
 }

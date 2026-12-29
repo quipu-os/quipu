@@ -8,7 +8,6 @@ use super::pool::{Key, Pool};
 use crate::map::{Cache, PageMap};
 use crate::memory::{PROGRAMS, ProgramId};
 use crate::pages::Page;
-use crate::schedule::Schedule;
 
 /// The number of places in the table of a program. Place 0 is always empty.
 pub(super) const TABLE: usize = 256;
@@ -263,7 +262,6 @@ pub struct Objects {
     pub(super) marks: Pool<Mark, MARKS>,
     pub(super) blocks: Pool<Block, BLOCKS>,
     pub(super) interrupts: [Option<Key<Mark>>; INTERRUPTS],
-    pub(super) schedule: Schedule,
 }
 
 impl Objects {
@@ -283,7 +281,6 @@ impl Objects {
             marks: Pool::new(),
             blocks: Pool::new(),
             interrupts: [None; INTERRUPTS],
-            schedule: Schedule::new(),
         }
     }
 

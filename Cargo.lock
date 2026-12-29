@@ -7,6 +7,7 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "kernel-logic",
+ "messages",
 ]
 
 [[package]]
@@ -17,8 +18,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernel-tests"
+version = "0.1.0"
+dependencies = [
+ "program",
+]
+
+[[package]]
+name = "launcher"
+version = "0.1.0"
+dependencies = [
+ "program",
+]
+
+[[package]]
 name = "messages"
 version = "0.1.0"
+
+[[package]]
+name = "program"
+version = "0.1.0"
+dependencies = [
+ "messages",
+]
+
+[[package]]
+name = "programs"
+version = "0.1.0"
+dependencies = [
+ "program",
+]
 
 [[package]]
 name = "quipu-store"

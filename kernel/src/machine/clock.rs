@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use kernel_logic::clock::{Date, Rate, Registers};
+use kernel_logic::clock::{Date, Rate, Registers, SECOND};
 
 use super::processor::{counter, read_port, write_port};
 use super::serial::log;
@@ -20,6 +20,9 @@ const TRIES: u32 = 100_000;
 
 /// The counter of the processor at the start of the kernel.
 static START: AtomicU64 = AtomicU64::new(0);
+
+/// The time of the start in nanoseconds since 1970-01-01, in UTC.
+static START_UTC: AtomicU64 = AtomicU64::new(0);
 
 /// The speed of the counter. Only `start` writes it, one time.
 static mut RATE: Option<Rate> = None;
@@ -38,6 +41,8 @@ pub(super) fn start() -> Result<(), StartError> {
 /// Reads the date of the machine and writes it to the log.
 pub(super) fn log_date() -> Result<(), StartError> {
     let date = read_date().ok_or(StartError::NoDate)?;
+    let seconds = date.unix_seconds().saturating_mul(SECOND);
+    START_UTC.store(seconds.saturating_sub(now()), Ordering::Relaxed);
     log!("clock: {date} UTC");
     Ok(())
 }
@@ -50,6 +55,11 @@ pub(super) fn now() -> u64 {
     let rate = unsafe { (&raw const RATE).read() };
     let counts = counter().saturating_sub(START.load(Ordering::Relaxed));
     rate.map_or(0, |rate| rate.nanoseconds(counts))
+}
+
+/// Returns the time of the start in nanoseconds since 1970-01-01, in UTC.
+pub(super) fn start_utc() -> u64 {
+    START_UTC.load(Ordering::Relaxed)
 }
 
 fn read_date() -> Option<Date> {

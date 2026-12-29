@@ -19,6 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Instant;
 
+use xtask::image::Content;
 use xtask::machine::{self, Firmware};
 use xtask::{disk, image, repository, run};
 
@@ -45,18 +46,23 @@ struct System {
 impl System {
     /// Starts the normal start image.
     fn start(firmware: Firmware) -> Self {
-        Self::start_image(firmware, None, &[])
+        Self::start_image(firmware, Content::System, &[])
     }
 
     /// Starts an image with the test kernel, which does this one test.
     fn start_test(test: &str) -> Self {
-        Self::start_image(Firmware::Bios, Some(test), &[])
+        Self::start_image(Firmware::Bios, Content::KernelTest(test), &[])
     }
 
-    fn start_image(firmware: Firmware, test: Option<&str>, options: &[&str]) -> Self {
+    /// Starts the normal kernel with programs that do this one test.
+    fn start_program_test(test: &str) -> Self {
+        Self::start_image(Firmware::Bios, Content::ProgramTest(test), &[])
+    }
+
+    fn start_image(firmware: Firmware, content: Content, options: &[&str]) -> Self {
         let folder = folder();
         let image = folder.join("start.img");
-        image::build(&image, test).unwrap();
+        image::build(&image, content).unwrap();
         let store = folder.join("disk.img");
         disk::prepare(&store).unwrap();
         let mut qemu = machine::command(firmware, &image, &store)
@@ -85,7 +91,7 @@ impl System {
     }
 
     /// Waits for the next line of the log that contains `text`. A kernel error
-    /// before this line fails the test.
+    /// or the panic of a program before this line fails the test.
     fn wait_for(&mut self, text: &str) -> String {
         let start = Instant::now();
         loop {
@@ -100,6 +106,11 @@ impl System {
             assert!(
                 !line.contains("KERNEL ERROR"),
                 "the kernel stopped before {text:?}:\n{}",
+                self.log.join("\n")
+            );
+            assert!(
+                !line.contains("PANIC"),
+                "a program stopped before {text:?}:\n{}",
                 self.log.join("\n")
             );
         }
@@ -303,7 +314,7 @@ fn instruction_that_does_not_exist_is_a_kernel_error() {
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn processor_that_cannot_protect_data_is_a_kernel_error() {
     let processor = ["-cpu", "max,-nx"];
-    let mut system = System::start_image(Firmware::Bios, None, &processor);
+    let mut system = System::start_image(Firmware::Bios, Content::System, &processor);
     let error = system.wait_for("KERNEL ERROR");
     assert!(error.contains("the processor has no NX"), "{error}");
 }
@@ -356,7 +367,7 @@ fn data_that_runs_as_code_is_a_kernel_error() {
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn kernel_reads_the_date_of_the_machine_as_utc() {
     let date = ["-rtc", "base=2031-02-03T04:05:06"];
-    let mut system = System::start_image(Firmware::Bios, None, &date);
+    let mut system = System::start_image(Firmware::Bios, Content::System, &date);
     // The firmware and Limine need some seconds without KVM.
     let line = system.wait_for("clock: 2031-02-03 04:05:");
     assert!(line.ends_with(" UTC"), "{line}");
@@ -388,7 +399,7 @@ fn second_build_waits_for_the_first_one() {
     let lock = File::create(repository().join("target/start-image.lock")).unwrap();
     lock.lock().unwrap();
     let (sender, result) = channel();
-    thread::spawn(move || sender.send(image::build(&image, None).is_ok()));
+    thread::spawn(move || sender.send(image::build(&image, Content::System).is_ok()));
 
     assert!(result.recv_timeout(Duration::from_secs(3)).is_err());
     lock.unlock().unwrap();
@@ -400,4 +411,151 @@ fn second_build_waits_for_the_first_one() {
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn timer_interrupts_an_endless_loop() {
     System::start_test("timer").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn start_image_without_a_launcher_is_a_kernel_error() {
+    let mut system = System::start_test("no-launcher");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("the start image has no launcher"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn launcher_starts_two_programs_that_send_messages() {
+    let mut system = System::start(Firmware::Uefi);
+    // The kernel starts only the launcher, and gives it the number 1.
+    system.wait_for("program 1: adder started");
+    system.wait_for("program 1: asker started");
+    system.wait_for("program 2: 20 + 22 = 42");
+    system.wait_for("program 1: asker stopped: it finished with the result 0");
+    system.runs_without_error();
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn messages_go_to_a_program_and_the_answers_come_back() {
+    System::start_program_test("messages").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn notice_does_not_wait() {
+    System::start_program_test("notices").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn sender_cannot_find_its_mark() {
+    System::start_program_test("mark").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn program_starts_one_time_and_stops_with_a_reason() {
+    System::start_program_test("programs").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn program_without_an_access_gets_a_refusal() {
+    System::start_program_test("no-access").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn program_that_fails_stops_no_other_program() {
+    let mut system = System::start_program_test("faults");
+    system.wait_for("program 3 stopped: it read memory that is not permitted: 0x0, at 0x2");
+    system.wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn endless_loop_does_not_stop_the_other_programs() {
+    System::start_program_test("loop").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn change_of_the_program_does_not_change_a_register() {
+    System::start_program_test("registers").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn memory_limit_gives_an_error() {
+    System::start_program_test("limit").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn two_programs_share_memory() {
+    System::start_program_test("shared").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn ten_thousand_starts_do_not_use_up_the_memory() {
+    System::start_program_test("starts").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn driver_gets_the_memory_and_the_interrupts_of_a_device() {
+    let device = ["-device", "edu"];
+    let test = Content::ProgramTest("device");
+    System::start_image(Firmware::Bios, test, &device).wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn timer_of_a_program_is_as_fast_as_the_time_of_the_computer() {
+    let mut system = System::start_program_test("time");
+    system.wait_for("2 seconds start");
+    let start = Instant::now();
+    system.wait_for("2 seconds end");
+    let time = start.elapsed().as_secs_f64();
+    assert!((1.9..2.2).contains(&time), "{time} seconds");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn kernel_uses_only_the_protection_that_the_processor_has() {
+    // Such a processor has no numbers for the memory maps in its cache.
+    let processor = ["-cpu", "max,-pcid,-smap,-smep,-umip,-spec-ctrl,-ibpb"];
+    let test = Content::ProgramTest("messages");
+    let mut system = System::start_image(Firmware::Bios, test, &processor);
+    system.wait_for("protection: none");
+    system.wait_for("TEST PASSED");
+}
+
+/// Returns true when QEMU uses KVM, and the processor of this computer has a
+/// function with this name.
+fn processor_has(name: &str) -> bool {
+    let kvm = File::options().read(true).write(true).open("/dev/kvm");
+    let functions = fs::read_to_string("/proc/cpuinfo").unwrap();
+    kvm.is_ok() && functions.split_whitespace().any(|word| word == name)
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn kernel_uses_all_protection_that_the_processor_has() {
+    let mut system = System::start(Firmware::Bios);
+    // QEMU can calculate these three without KVM.
+    let line = system.wait_for("protection: SMEP SMAP UMIP");
+    for (name, name_in_linux) in [("PCID", "pcid"), ("IBPB", "ibpb")] {
+        let expected = processor_has(name_in_linux);
+        assert_eq!(line.contains(name), expected, "{name} in: {line}");
+    }
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn message_and_its_answer_need_little_time() {
+    let mut system = System::start_program_test("message-time");
+    println!("{}", system.wait_for("message and answer: "));
+    println!("{}", system.wait_for("kernel call: "));
+    system.wait_for("TEST PASSED");
 }

@@ -234,7 +234,7 @@ impl<M: Machine> Kernel<'_, M> {
         let level = program.level;
         match program.state {
             State::New | State::WaitsForAnswer => {}
-            State::Ready => self.objects.schedule.remove(level, id.slot()),
+            State::Ready => self.schedule.remove(level, id.slot()),
             State::Sends(mark, _) => self.remove_sender(mark, id),
             State::Receives(port) => {
                 if let Some(port) = self.objects.ports.get_mut(port) {
@@ -371,7 +371,7 @@ impl<M: Machine> Kernel<'_, M> {
             program.state = State::Ready;
             program.level = level;
             program.context.general.rdi = number;
-            self.objects.schedule.start(level, id.slot());
+            self.schedule.start(level, id.slot());
         }
     }
 
