@@ -1,0 +1,20 @@
+[package]
+name = "kernel"
+description = "The microkernel of Quipu OS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The test kernel. It does one test after its start. The name of the test is on
+# its command line. The normal start image never has this feature.
+tests = []
+
+[target.'cfg(target_os = "none")'.dependencies]
+kernel-logic = { path = "logic" }
+
+[lints]
+workspace = true

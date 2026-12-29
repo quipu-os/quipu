@@ -1,5 +1,5 @@
 [workspace]
-members = ["store", "xtask"]
+members = ["kernel", "kernel/logic", "store", "xtask"]
 resolver = "3"
 
 [workspace.package]

@@ -14,3 +14,9 @@ external crate brings with it.
 | ----- | ------ |
 
 There are no external crates now.
+
+## Programs in the start image
+
+| Program | Reason |
+| ------- | ------ |
+| Limine 12.12.0 | Loads the kernel from UEFI and from BIOS. Our own bootloader would be much code for two types of firmware, and a user does not see a difference. The build checks the SHA-256 of the release. |
