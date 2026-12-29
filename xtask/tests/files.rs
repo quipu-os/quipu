@@ -50,5 +50,7 @@ fn disk_that_exists_does_not_change() {
 
     disk::prepare(&disk).unwrap();
 
+    // The size comes first, because a wrong file can be too large to read.
+    assert_eq!(fs::metadata(&disk).unwrap().len(), 8);
     assert_eq!(fs::read(&disk).unwrap(), b"my files");
 }
