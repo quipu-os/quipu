@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Files, folders and settings, and their versions.
+
+use crate::support::{
+    HOME, SETTINGS, bytes, contents, new_file, new_folder, new_store, open_again, save, start,
+};
+use quipu_store::{Item, Kind, ObjectNumber, VersionNumber};
+
+/// Sizes on each side of a limit: in the version, one block, 32 pointers in the
+/// version, and one or more pointer blocks.
+const FILE_SIZES: [usize; 12] = [
+    0, 1, 1024, 1025, 4095, 4096, 4097, 131_072, 131_073, 1_396_736, 1_396_737, 2_000_000,
+];
+
+#[test]
+fn file_has_the_same_contents_after_a_restart() {
+    for size in FILE_SIZES {
+        let data = bytes(1, size);
+        let mut store = new_store();
+        let run = start(&mut store, "edit");
+        let file = new_file(&mut store, run, "notes.txt", &data);
+        assert!(contents(&mut store, file, 1).unwrap() == data, "{size}");
+        let mut store = open_again(store);
+        assert_eq!(store.find(HOME, "notes.txt").unwrap(), Some(file));
+        assert!(contents(&mut store, file, 1).unwrap() == data, "{size}");
+    }
+}
+
+#[test]
+fn any_part_of_a_file_can_be_read() {
+    let data = bytes(1, 400_000);
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    let file = new_file(&mut store, run, "large", &data);
+    let version = store.current(file).unwrap().unwrap();
+    assert_eq!(version.size(), 400_000);
+    for (from, length) in [
+        (0, 1),
+        (0, 4096),
+        (4095, 2),
+        (131_071, 8194),
+        (399_999, 1),
+        (399_999, 100),
+        (400_000, 5),
+        (u64::MAX, 5),
+        (7, 0),
+    ] {
+        let mut part = vec![0; length];
+        let count = store.read(&version, from, &mut part).unwrap();
+        let start = usize::try_from(from).unwrap_or(usize::MAX).min(data.len());
+        let expected = &data[start..start.saturating_add(length).min(data.len())];
+        assert!(&part[..count] == expected, "{from} {length}");
+    }
+}
+
+#[test]
+fn new_contents_make_a_new_version_and_the_old_one_stays() {
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    let file = new_file(&mut store, run, "notes.txt", b"one");
+    let item = Item::Contents {
+        object: file,
+        base: VersionNumber(1),
+        contents: b"two",
+    };
+    let saved = save(&mut store, run, item).unwrap();
+    assert_eq!(
+        (saved.object, saved.old, saved.new),
+        (file, Some(VersionNumber(1)), VersionNumber(2))
+    );
+    let mut store = open_again(store);
+    assert_eq!(
+        store.current(file).unwrap().unwrap().number,
+        VersionNumber(2)
+    );
+    assert_eq!(contents(&mut store, file, 1).unwrap(), b"one");
+    assert_eq!(contents(&mut store, file, 2).unwrap(), b"two");
+    assert_eq!(store.version(file, VersionNumber(3)).unwrap(), None);
+}
+
+#[test]
+fn file_keeps_its_number_and_history_when_its_place_changes() {
+    let mut store = new_store();
+    let run = start(&mut store, "rename");
+    let data = bytes(3, 9000);
+    let file = new_file(&mut store, run, "plan.txt", &data);
+    let folder = new_folder(&mut store, run, "projects");
+    let item = Item::Place {
+        object: file,
+        base: VersionNumber(1),
+        folder,
+        name: "old plan.txt",
+    };
+    save(&mut store, run, item).unwrap();
+    let mut store = open_again(store);
+    assert_eq!(store.find(HOME, "plan.txt").unwrap(), None);
+    assert_eq!(store.find(folder, "old plan.txt").unwrap(), Some(file));
+    let versions = store.versions(file).unwrap();
+    let places: Vec<_> = versions
+        .iter()
+        .map(|v| (v.number.0, v.folder, v.name.as_str()))
+        .collect();
+    assert_eq!(places, [(1, HOME, "plan.txt"), (2, folder, "old plan.txt")]);
+    assert!(contents(&mut store, file, 2).unwrap() == data);
+}
+
+#[test]
+fn removed_object_keeps_its_history_and_its_number_is_not_used_again() {
+    let mut store = new_store();
+    let run = start(&mut store, "delete");
+    let file = new_file(&mut store, run, "notes.txt", b"text");
+    save(
+        &mut store,
+        run,
+        Item::Remove {
+            object: file,
+            base: VersionNumber(1),
+        },
+    )
+    .unwrap();
+    let mut store = open_again(store);
+    let run = start(&mut store, "edit");
+    assert_eq!(store.find(HOME, "notes.txt").unwrap(), None);
+    assert_eq!(store.list(HOME).unwrap(), []);
+    let removed = store.current(file).unwrap().unwrap();
+    assert!(removed.removed);
+    assert_eq!(
+        (removed.name.as_str(), removed.folder, removed.size()),
+        ("notes.txt", HOME, 0)
+    );
+    assert_eq!(contents(&mut store, file, 1).unwrap(), b"text");
+    let new = new_file(&mut store, run, "notes.txt", b"new");
+    assert_ne!(new, file);
+    assert_eq!(store.find(HOME, "notes.txt").unwrap(), Some(new));
+}
+
+#[test]
+fn folder_lists_only_its_own_names_in_order() {
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    let folder = new_folder(&mut store, run, "projects");
+    let b = new_file(&mut store, run, "b", b"");
+    let a = new_file(&mut store, run, "a", b"");
+    let item = Item::NewFile {
+        folder,
+        name: "inside",
+        contents: b"",
+    };
+    let inside = save(&mut store, run, item).unwrap().object;
+    let mut store = open_again(store);
+    let mut list = |folder| -> Vec<(String, ObjectNumber)> {
+        let entries = store.list(folder).unwrap();
+        entries.into_iter().map(|e| (e.name, e.object)).collect()
+    };
+    assert_eq!(
+        list(HOME),
+        [
+            ("a".into(), a),
+            ("b".into(), b),
+            ("projects".into(), folder)
+        ]
+    );
+    assert_eq!(list(folder), [("inside".into(), inside)]);
+    assert_eq!(list(SETTINGS), []);
+}
+
+#[test]
+fn setting_is_the_same_object_after_it_was_removed() {
+    let mut store = new_store();
+    let run = start(&mut store, "set");
+    let new = |value| Item::NewSetting {
+        key: "format/width",
+        value,
+    };
+    let first = save(&mut store, run, new("80")).unwrap();
+    let setting = first.object;
+    assert_eq!(store.current(setting).unwrap().unwrap().kind, Kind::Setting);
+    save(
+        &mut store,
+        run,
+        Item::Remove {
+            object: setting,
+            base: VersionNumber(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(store.find(SETTINGS, "format/width").unwrap(), None);
+    assert_eq!(store.list(SETTINGS).unwrap(), []);
+    let mut store = open_again(store);
+    let run = start(&mut store, "set");
+    let again = save(&mut store, run, new("100")).unwrap();
+    assert_eq!(
+        (again.object, again.old, again.new),
+        (setting, Some(VersionNumber(2)), VersionNumber(3))
+    );
+    assert_eq!(store.find(SETTINGS, "format/width").unwrap(), Some(setting));
+    assert_eq!(contents(&mut store, setting, 1).unwrap(), b"80");
+    assert_eq!(contents(&mut store, setting, 3).unwrap(), b"100");
+}
