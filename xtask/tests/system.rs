@@ -118,6 +118,20 @@ fn start_image_starts_the_kernel_with_uefi() {
 
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
+fn memory_of_the_bootloader_is_free_after_the_start() {
+    let mut system = System::start(Firmware::Uefi);
+    let line = system.wait_for("memory: ");
+    let free: u32 = line
+        .split_whitespace()
+        .find_map(|word| word.parse().ok())
+        .unwrap();
+    // The machine has 262,144 KiB. With UEFI, Limine uses about 44,000 KiB, and
+    // the firmware keeps about 6,000 KiB.
+    assert!((240_000..262_144).contains(&free), "{line}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
 fn start_image_starts_the_kernel_with_bios() {
     let mut system = System::start(Firmware::Bios);
     system.wait_for("Quipu OS 0.1.0");
