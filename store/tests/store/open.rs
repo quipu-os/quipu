@@ -3,7 +3,8 @@
 //! When the store makes a new store, opens one, or refuses the disk.
 
 use crate::support::disk::{Event, MemoryDisk};
-use quipu_store::{BLOCK_SIZE, Error, ObjectNumber, Store};
+use crate::support::{new_file, start};
+use quipu_store::{BLOCK_SIZE, Error, ObjectNumber, Sizes, Store};
 
 /// 4 MiB, the smallest disk.
 const SMALLEST: u64 = 1024;
@@ -64,7 +65,7 @@ fn data_after_the_first_258_blocks_does_not_stop_a_new_store() {
 }
 
 #[test]
-fn disk_size_has_limits() {
+fn disk_with_a_wrong_size_is_refused() {
     let size = |blocks| Store::open(MemoryDisk::new(blocks)).map(drop);
     assert_eq!(size(0), Err(Error::DiskSize));
     assert_eq!(size(SMALLEST - 1), Err(Error::DiskSize));
@@ -107,5 +108,63 @@ fn power_failure_while_the_store_is_new_does_not_make_the_disk_useless() {
             let mut store = Store::open(after).unwrap();
             assert_eq!(store.list(ObjectNumber::HOME).unwrap(), []);
         }
+    }
+}
+
+#[test]
+fn sizes_outside_the_format_are_refused() {
+    let good = Sizes::default();
+    for sizes in [
+        Sizes { node: 4097, ..good },
+        Sizes {
+            counter_block: 8,
+            ..good
+        },
+    ] {
+        let store = Store::open_with(MemoryDisk::new(SMALLEST), sizes);
+        assert_eq!(store.unwrap_err(), Error::UnknownFormat);
+    }
+}
+
+#[test]
+fn new_store_that_is_not_safe_on_the_disk_is_an_error() {
+    let writes = new_store(SMALLEST).log.len();
+    for good_writes in 0..4 {
+        let mut disk = MemoryDisk::new(SMALLEST);
+        disk.good_writes = good_writes;
+        assert_eq!(Store::open(disk).unwrap_err(), Error::WriteFailed);
+    }
+    assert!(writes >= 4);
+}
+
+#[test]
+fn disk_that_cannot_read_its_first_blocks_gets_no_store() {
+    for block in [0, 100, 257] {
+        let mut disk = MemoryDisk::new(SMALLEST);
+        disk.bad_blocks.push(block);
+        disk.good_writes = 0;
+        assert_eq!(Store::open(disk).unwrap_err(), Error::ReadFailed);
+    }
+}
+
+/// The save that the disk cannot read can be the newest one. A new save would use
+/// its blocks.
+#[test]
+fn store_with_a_header_that_the_disk_cannot_read_is_read_only() {
+    let mut store = Store::open(new_store(SMALLEST)).unwrap();
+    let run = start(&mut store, "edit");
+    new_file(&mut store, run, "a", b"");
+    let disk = store.into_disk();
+    for (bad, files, is_read_only) in [
+        (vec![256, 257], 0, true),
+        (vec![0, 1], 1, true),
+        (vec![0, 256], 1, false),
+        (vec![1, 257], 1, false),
+    ] {
+        let mut disk = disk.clone();
+        disk.bad_blocks = bad;
+        let mut store = Store::open(disk).unwrap();
+        assert_eq!(store.list(ObjectNumber::HOME).unwrap().len(), files);
+        assert_eq!(store.is_read_only(), is_read_only);
     }
 }

@@ -472,6 +472,7 @@ together, so one change can give two files each other's name.
 | ------------- | ------- |
 | No access | The run cannot change this object |
 | Changed later | A different run changed the object after the version in the item. The program must read it again. |
+| Same object | Two items of the change have the same object |
 | Name is taken | An object in this folder has this name |
 | Bad name | See [Names and limits](#names-and-limits) |
 | No object | The object does not exist, or it is removed |
@@ -483,7 +484,7 @@ together, so one change can give two files each other's name.
 | No items | A change has one item or more |
 | Too large | The file or the change is larger than the limit |
 | Disk is full | There is no free block |
-| Read only | The store is damaged, or its format is newer |
+| Read only | The store is damaged, or the disk had an error |
 
 #### Programs of this milestone
 
@@ -569,6 +570,9 @@ other files are one piece for undo.
   available. The next start finds the damage again when it reads the same block.
   A save cannot make the damage larger, because it never writes over a block
   that is in use, and it must read each part of the record that it changes.
+- When the disk cannot read both copies of the header at one place, the newest
+  save can be there. The store then opens the save at the other place, and writes
+  nothing until the next start.
 - When no header is correct, the store is not available. The shell starts, shows
   the error, and `help` works.
 - After an error of a write or a flush, the store writes nothing more until the
@@ -576,7 +580,8 @@ other files are one piece for undo.
 - The store makes a new store only when the first 258 blocks of the disk contain
   only zeros. Thus it never writes over other data. A part of the header of the
   new store is also permitted there, because the power can fail while the store
-  is new.
+  is new. When this failure leaves random data in the header, the store refuses
+  the disk. The disk then has no user data, and the user can make a new one.
 - When the disk has a newer format, the store does not open it.
 - When the store does not write, or when the disk is full, `show` and `history`
   continue to work. The read by `show` is then not in the record. This is safe,
@@ -743,10 +748,11 @@ bytes or less, so three items always fit in a node. Only the root can be empty.
 - Larger contents are in blocks of 4 KiB. The rest of the last block contains
   zeros. When there are more than 32 blocks, pointer blocks with 341 pointers go
   between.
-- Two versions of an object share each block that is equal, also when it is at a
-  different place in the file. The store finds candidates with the checksum and
-  then compares the bytes, because two different blocks can have the same
-  checksum.
+- A new version shares each equal block with the version directly before it, also
+  when the block is at a different place in the file. The store finds candidates
+  with the checksum and then compares the bytes, because two different blocks can
+  have the same checksum. It compares 8 candidates or fewer for each new block, so
+  that a program cannot make a save slow with equal checksums.
 - One version uses each block only one time, also when two parts of the file are
   equal. Thus the size of a file gives the number of its blocks.
 

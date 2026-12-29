@@ -70,7 +70,7 @@ pub(crate) struct Header {
 pub(crate) enum Found {
     /// No complete header.
     Nothing,
-    /// A header of a format that this version does not know.
+    /// A header of a format that this library does not know.
     Unknown,
     Header(Header),
 }

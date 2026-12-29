@@ -103,9 +103,14 @@ impl<D: Disk> Blocks<D> {
             .map_err(|DiskError| Error::ContentsDamaged)
     }
 
+    /// Stops all writing.
+    pub(crate) fn stop(&mut self) {
+        self.stopped = true;
+    }
+
     /// Stops all writing, and returns the error for the caller.
     pub(crate) fn damaged(&mut self) -> Error {
-        self.stopped = true;
+        self.stop();
         Error::RecordDamaged
     }
 
@@ -135,7 +140,7 @@ impl<D: Disk> Blocks<D> {
         for block in 0..u64::from(FIRST_BLOCKS) {
             self.disk
                 .read(block, &mut data)
-                .map_err(|DiskError| Error::NoStore)?;
+                .map_err(|DiskError| Error::ReadFailed)?;
             let mut bytes = data.iter().zip(&copy);
             let is_part_of_header =
                 place.contains(&block) && bytes.all(|(byte, new)| *byte == 0 || byte == new);

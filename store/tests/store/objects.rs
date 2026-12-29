@@ -242,6 +242,31 @@ fn versions_share_equal_blocks() {
     assert_eq!(write(3, &moved), before + 4);
 }
 
+/// The new version takes an equal block at the same place first, so the pointer
+/// blocks that did not change stay equal.
+#[test]
+fn versions_share_pointer_blocks_of_equal_contents() {
+    let mut store = Store::open(MemoryDisk::new(2048)).unwrap();
+    let run = start(&mut store, "edit");
+    let mut data = vec![7; 1000 * 4096];
+    let file = new_file(&mut store, run, "a", &data);
+    let before = check(store.disk()).contents.len();
+    data[0] = 8;
+    let (object, base) = (file, VersionNumber(1));
+    let contents = &data;
+    save(
+        &mut store,
+        run,
+        Item::Contents {
+            object,
+            base,
+            contents,
+        },
+    )
+    .unwrap();
+    assert_eq!(check(store.disk()).contents.len(), before + 2);
+}
+
 #[test]
 fn small_change_writes_few_blocks() {
     let mut store = Store::open(MemoryDisk::new(4096)).unwrap();

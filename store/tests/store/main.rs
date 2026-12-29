@@ -10,7 +10,7 @@
     clippy::panic,
     clippy::string_slice,
     clippy::unwrap_used,
-    reason = "a panic in a test, also in its shared parts, is a failed test"
+    reason = "a panic in a test is a failed test, and the numbers in a test are small"
 )]
 
 extern crate alloc;

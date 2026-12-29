@@ -72,11 +72,8 @@ impl Model {
                     continue;
                 }
             };
-            if let Some(old) = change.items.iter().find(|old| old.object == object) {
-                errors.push(Error::ChangedLater {
-                    object,
-                    current: old.new,
-                });
+            if change.items.iter().any(|old| old.object == object) {
+                errors.push(Error::SameObject);
                 errors.push(Error::NameTaken);
             }
             let versions = new.objects.entry(object).or_default();

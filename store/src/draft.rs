@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use crate::blocks::{Blocks, Pointer};
 use crate::checksum::crc32c;
-use crate::counters::{Changes, CounterDraft, Counters};
+use crate::counters::{CounterDraft, CounterUpdates, Counters};
 use crate::disk::{BLOCK_SIZE, Disk};
 use crate::error::Result;
 use crate::header::{Header, PLACES};
@@ -31,7 +31,7 @@ pub(crate) struct Draft<'s, 'a, D> {
 pub(crate) struct NewBlocks<'a> {
     output: Vec<(u64, Cow<'a, [u8]>)>,
     /// What the counters in memory need after the save.
-    counters: Changes,
+    counters: CounterUpdates,
     index: Vec<Option<Pointer>>,
     free: u64,
     record: u64,
@@ -119,7 +119,7 @@ impl NewBlocks<'_> {
     }
 
     /// Returns what the counters in memory need after the save.
-    pub(crate) fn into_counters(self) -> Changes {
+    pub(crate) fn into_counters(self) -> CounterUpdates {
         self.counters
     }
 

@@ -23,6 +23,9 @@ const NODE_START: usize = 16;
 const ITEM_START: usize = 4;
 /// The most nodes in memory: 16 MiB of blocks.
 const NODES_IN_MEMORY: usize = 4096;
+/// The most levels of a tree. A correct tree on the largest disk has fewer, so a
+/// longer way means that the record is damaged.
+const MOST_LEVELS: usize = 32;
 
 pub(crate) type Key = Vec<u8>;
 pub(crate) type Value = Vec<u8>;
@@ -48,7 +51,9 @@ pub(crate) struct Tree {
 }
 
 impl Node {
-    fn from_block(data: &[u8]) -> Option<Self> {
+    /// Reads a node. An item with more than `largest` bytes is not permitted,
+    /// because a save could not divide the node.
+    fn from_block(data: &[u8], largest: usize) -> Option<Self> {
         let mut fields = Fields::new(data);
         if fields.u16()? != MAGIC {
             return None;
@@ -63,11 +68,11 @@ impl Node {
         fields.u16()?;
         fields.u64()?;
         let mut item = || {
-            let (key, value) = (fields.u16()?, fields.u16()?);
-            Some((
-                fields.bytes(usize::from(key))?.to_vec(),
-                fields.bytes(usize::from(value))?,
-            ))
+            let (key, value) = (usize::from(fields.u16()?), usize::from(fields.u16()?));
+            if key.saturating_add(value) > largest {
+                return None;
+            }
+            Some((fields.bytes(key)?.to_vec(), fields.bytes(value)?))
         };
         if has_pointers {
             (0..count)
@@ -157,14 +162,24 @@ impl Tree {
         (self.node_size.saturating_sub(NODE_START) / 3).saturating_sub(ITEM_START)
     }
 
-    fn load<D: Disk>(&mut self, blocks: &mut Blocks<D>, pointer: Pointer) -> Result<Rc<Node>> {
+    /// Returns a node. `depth` is the number of nodes above it.
+    fn load<D: Disk>(
+        &mut self,
+        blocks: &mut Blocks<D>,
+        pointer: Pointer,
+        depth: usize,
+    ) -> Result<Rc<Node>> {
+        if depth >= MOST_LEVELS {
+            return Err(blocks.damaged());
+        }
         if let Some((known, node)) = self.memory.get(&pointer.block)
             && *known == pointer
         {
             return Ok(Rc::clone(node));
         }
         let data = blocks.read_record(pointer)?;
-        let node = Rc::new(Node::from_block(&data).ok_or_else(|| blocks.damaged())?);
+        let node =
+            Rc::new(Node::from_block(&data, self.largest_item()).ok_or_else(|| blocks.damaged())?);
         self.remember(pointer, Rc::clone(&node));
         Ok(node)
     }
@@ -183,8 +198,8 @@ impl Tree {
         key: &[u8],
     ) -> Result<Option<Value>> {
         let mut pointer = self.root;
-        loop {
-            match &*self.load(blocks, pointer)? {
+        for depth in 0.. {
+            match &*self.load(blocks, pointer, depth)? {
                 Node::Records(records) => {
                     let place = records.binary_search_by(|(other, _)| other.as_slice().cmp(key));
                     let record = place.ok().and_then(|place| records.get(place));
@@ -192,10 +207,11 @@ impl Tree {
                 }
                 Node::Pointers(children) => match children.get(child_for(children, key)) {
                     Some((_, child)) => pointer = *child,
-                    None => return Err(blocks.damaged()),
+                    None => break,
                 },
             }
         }
+        Err(blocks.damaged())
     }
 
     /// Returns all records with a key that starts with `prefix`, in their order.
@@ -205,7 +221,7 @@ impl Tree {
         prefix: &[u8],
     ) -> Result<Vec<(Key, Value)>> {
         let mut found = Vec::new();
-        self.list_node(blocks, self.root, prefix, &mut found)?;
+        self.list_node(blocks, self.root, 0, prefix, &mut found)?;
         Ok(found)
     }
 
@@ -213,10 +229,11 @@ impl Tree {
         &mut self,
         blocks: &mut Blocks<D>,
         pointer: Pointer,
+        depth: usize,
         prefix: &[u8],
         found: &mut Vec<(Key, Value)>,
     ) -> Result<()> {
-        match &*self.load(blocks, pointer)? {
+        match &*self.load(blocks, pointer, depth)? {
             Node::Records(records) => {
                 let first = records.partition_point(|(key, _)| key.as_slice() < prefix);
                 let records = records.iter().skip(first);
@@ -232,7 +249,7 @@ impl Tree {
                     if place > first && !key.starts_with(prefix) {
                         break;
                     }
-                    self.list_node(blocks, *child, prefix, found)?;
+                    self.list_node(blocks, *child, depth.saturating_add(1), prefix, found)?;
                 }
             }
         }
@@ -247,8 +264,8 @@ impl Tree {
     ) -> Result<Option<(Key, Value)>> {
         let is_before_end = |key: &[u8]| key < prefix || key.starts_with(prefix);
         let mut pointer = self.root;
-        loop {
-            match &*self.load(blocks, pointer)? {
+        for depth in 0.. {
+            match &*self.load(blocks, pointer, depth)? {
                 Node::Records(records) => {
                     let end = records.partition_point(|(key, _)| is_before_end(key));
                     let last = end.checked_sub(1).and_then(|last| records.get(last));
@@ -260,11 +277,12 @@ impl Tree {
                     let end = children.partition_point(|(key, _)| is_before_end(key));
                     match children.get(end.saturating_sub(1)) {
                         Some((_, child)) => pointer = *child,
-                        None => return Err(blocks.damaged()),
+                        None => break,
                     }
                 }
             }
         }
+        Err(blocks.damaged())
     }
 
     /// Makes the tree of the next save, and returns its root. This tree stays as
@@ -285,7 +303,7 @@ impl Tree {
         let Updated {
             mut node,
             mut last_key,
-        } = self.updated(draft, self.root, &updates)?;
+        } = self.updated(draft, self.root, 0, &updates)?;
         loop {
             let nodes = self.write(draft, node, last_key.as_deref())?;
             match nodes.as_slice() {
@@ -308,10 +326,13 @@ impl Tree {
         &mut self,
         draft: &mut Draft<'_, '_, D>,
         pointer: Pointer,
+        depth: usize,
         updates: &[(Key, Option<Value>)],
     ) -> Result<Updated> {
-        let node = self.load(draft.blocks, pointer)?;
+        let node = self.load(draft.blocks, pointer, depth)?;
         draft.remove_node(pointer)?;
+        // A later save can put a new node with the same checksum into this block.
+        self.memory.remove(&pointer.block);
         match &*node {
             Node::Records(records) => Ok(Updated {
                 last_key: updates.last().map(|(key, _)| key.clone()),
@@ -331,7 +352,7 @@ impl Tree {
                     if own.is_empty() {
                         nodes.push((key.clone(), *child));
                     } else {
-                        let child = self.updated(draft, *child, own)?;
+                        let child = self.updated(draft, *child, depth.saturating_add(1), own)?;
                         let new = self.write(draft, child.node, child.last_key.as_deref())?;
                         last_key = new.last().map(|(key, _)| key.clone());
                         nodes.extend(new);

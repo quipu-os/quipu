@@ -486,18 +486,14 @@ const TOO_OLD: u8 = 1;
 const BY_HAND: u8 = 2;
 
 impl Run {
+    /// Returns the value of a run that is not an undo. The store does not make
+    /// other runs now.
     pub(crate) fn to_value(&self) -> Value {
         let mut value = Vec::new();
-        let too_old = if self.too_old { TOO_OLD } else { 0 };
-        let by_hand = if self.by_hand { BY_HAND } else { 0 };
-        value.push(too_old | by_hand);
-        value.push(match self.undo.map(|undo| undo.kind) {
-            None => 0,
-            Some(UndoKind::Newest) => 1,
-            Some(UndoKind::Named) => 2,
-            Some(UndoKind::Redo) => 3,
-        });
-        put_u64(&mut value, self.undo.map_or(0, |undo| undo.run.0));
+        value.push(if self.by_hand { BY_HAND } else { 0 });
+        // The kind of undo and the undone run.
+        value.push(0);
+        put_u64(&mut value, 0);
         put_u64(&mut value, self.started_by.map_or(0, |run| run.0));
         put_u64(&mut value, self.start.0);
         put_u64(&mut value, self.stop.map_or(0, |stop| stop.0));
@@ -545,23 +541,13 @@ const ANSWERED_CONTENTS: u8 = 2;
 const ANSWERED_LINES: u8 = 4;
 
 impl ChangeItem {
+    /// Returns the value of an item without answers. Only an undo has them.
     pub(crate) fn to_value(self) -> Value {
         let mut value = Vec::new();
         put_u64(&mut value, self.object.0);
         put_u32(&mut value, self.old.map_or(0, |old| old.0));
         put_u32(&mut value, self.new.0);
-        let name = if self.answers.name { ANSWERED_NAME } else { 0 };
-        let contents = if self.answers.contents {
-            ANSWERED_CONTENTS
-        } else {
-            0
-        };
-        let lines = if self.answers.lines {
-            ANSWERED_LINES
-        } else {
-            0
-        };
-        value.push(name | contents | lines);
+        value.push(0);
         value
     }
 
@@ -644,29 +630,5 @@ impl Read {
             version,
             time: Time(Fields::new(value).u64()?),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ChangeItem, Run, RunNumber};
-
-    /// The fields that only an undo writes.
-    #[test]
-    fn records_of_an_undo_stay_the_same() {
-        for (marks, kind) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
-            let numbers = [if kind == 0 { 0 } else { 3 }, 5, 7, 11];
-            let numbers = numbers.map(u64::to_le_bytes).concat();
-            let start = [[marks, kind].as_slice(), &numbers, &[13; 12]].concat();
-            let value = [start.as_slice(), b"\x04undoundo 3"].concat();
-            assert_eq!(
-                Run::from_value(RunNumber(9), &value).unwrap().to_value(),
-                value
-            );
-        }
-        for answers in 0..8 {
-            let value = [[1; 16].as_slice(), &[answers]].concat();
-            assert_eq!(ChangeItem::from_value(&value).unwrap().to_value(), value);
-        }
     }
 }

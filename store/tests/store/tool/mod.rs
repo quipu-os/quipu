@@ -72,6 +72,36 @@ pub(crate) fn checksum(data: &[u8]) -> u32 {
     })
 }
 
+/// Changes the 4 bytes at `at`, so that the data gets the checksum `wanted`. A
+/// program can do this with its own files.
+pub(crate) fn force_checksum(data: &mut [u8], at: usize, wanted: u32) {
+    data[at..at + 4].fill(0);
+    let empty = checksum(data);
+    // The effect of each bit, and the bits that give it. No two effects have the
+    // same highest bit.
+    let mut effects: Vec<(u32, u32)> = Vec::new();
+    let reduce = |effects: &[(u32, u32)], start: (u32, u32)| {
+        effects
+            .iter()
+            .fold(start, |(value, bits), (effect, other)| {
+                if value ^ effect < value {
+                    (value ^ effect, bits ^ other)
+                } else {
+                    (value, bits)
+                }
+            })
+    };
+    for bit in 0..32 {
+        data[at..at + 4].copy_from_slice(&(1_u32 << bit).to_le_bytes());
+        let new = reduce(&effects, (checksum(data) ^ empty, 1 << bit));
+        effects.push(new);
+        effects.sort_unstable_by_key(|(effect, _)| core::cmp::Reverse(*effect));
+    }
+    let (_, bits) = reduce(&effects, (empty ^ wanted, 0));
+    data[at..at + 4].copy_from_slice(&bits.to_le_bytes());
+    assert_eq!(checksum(data), wanted);
+}
+
 pub(crate) fn u16_at(data: &[u8], at: usize) -> usize {
     usize::from(u16::from_le_bytes(data[at..at + 2].try_into().unwrap()))
 }

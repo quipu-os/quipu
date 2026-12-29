@@ -15,7 +15,7 @@ use crate::store::Store;
 /// The most items in one change.
 const MOST_ITEMS: usize = 1024;
 /// The most bytes of contents in one change, and thus also in one file: 16 MiB.
-const MOST_CONTENTS: usize = 16 << 20;
+pub(crate) const MOST_CONTENTS: usize = 16 << 20;
 /// The largest value of a setting.
 const LARGEST_VALUE: usize = 1024;
 
@@ -135,10 +135,9 @@ impl<D: Disk> Store<D> {
                 next = ObjectNumber(next.0.saturating_add(1));
             }
             if plan.insert(version.object, place).is_some() {
-                // An earlier item of this change already made a later version.
                 return Err(match item {
                     Item::NewSetting { .. } => Error::NameTaken,
-                    _ => changed_later(&version),
+                    _ => Error::SameObject,
                 });
             }
             versions.push(version);
@@ -249,6 +248,7 @@ impl<D: Disk> Store<D> {
     /// Checks that all names and folders fit together after the change.
     fn check_places(&mut self, after: &After<'_, '_>) -> Result<()> {
         let mut names = BTreeSet::new();
+        let mut checked = BTreeSet::new();
         for version in after.versions {
             if version.removed {
                 if version.kind == Kind::Folder {
@@ -257,7 +257,7 @@ impl<D: Disk> Store<D> {
                 continue;
             }
             if version.has_new_place() {
-                self.check_folder(after, version)?;
+                self.check_folder(after, version, &mut checked)?;
                 if let Some(other) = self.named(version.folder, &version.name)?
                     && after.get(other.object).is_none()
                 {
@@ -285,13 +285,21 @@ impl<D: Disk> Store<D> {
 
     /// Checks that an object can be in its new folder: the folder is there, and it
     /// is not in the object.
-    fn check_folder(&mut self, after: &After<'_, '_>, version: &Planned<'_>) -> Result<()> {
+    ///
+    /// `checked` has the folders that earlier items of the change went through.
+    /// Thus many items in one deep folder do not go to the top again.
+    fn check_folder(
+        &mut self,
+        after: &After<'_, '_>,
+        version: &Planned<'_>,
+        checked: &mut BTreeSet<ObjectNumber>,
+    ) -> Result<()> {
         if version.kind == Kind::Setting {
             return Ok(());
         }
         let mut seen = BTreeSet::from([version.object]);
         let mut folder = version.folder;
-        while !folder.is_fixed() {
+        while !folder.is_fixed() && !checked.contains(&folder) {
             if !seen.insert(folder) {
                 return Err(Error::FolderInItself);
             }
@@ -310,6 +318,9 @@ impl<D: Disk> Store<D> {
         if folder == ObjectNumber::SETTINGS {
             return Err(Error::NoFolder);
         }
+        // The object itself can be a file.
+        seen.remove(&version.object);
+        checked.append(&mut seen);
         Ok(())
     }
 }
@@ -338,14 +349,6 @@ fn unchanged<'a>(old: Version) -> Planned<'a> {
         removed: false,
         contents: NewContents::Old,
         old: Some(old),
-    }
-}
-
-fn changed_later(version: &Planned<'_>) -> Error {
-    let old = version.old.as_ref().map_or(0, |old| old.number.0);
-    Error::ChangedLater {
-        object: version.object,
-        current: VersionNumber(old.saturating_add(1)),
     }
 }
 

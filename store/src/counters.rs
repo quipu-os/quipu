@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use crate::blocks::{Blocks, Pointer};
 use crate::bytes::{Fields, put_u32};
 use crate::disk::{BLOCK_SIZE, Disk};
+use crate::draft::padded;
 use crate::error::{Error, Result};
 use crate::header::Sizes;
 
@@ -49,7 +50,7 @@ struct Index {
 
 /// The counters that a save changed.
 #[derive(Debug)]
-pub(crate) struct Changes {
+pub(crate) struct CounterUpdates {
     parts: BTreeMap<usize, Part>,
     index: BTreeMap<usize, Pointer>,
 }
@@ -97,7 +98,7 @@ impl Counters {
     }
 
     /// Puts the changes of a complete save into the counters.
-    pub(crate) fn adopt(&mut self, changes: Changes) {
+    pub(crate) fn adopt(&mut self, changes: CounterUpdates) {
         for (number, part) in changes.parts {
             if let Some(old) = self.parts.get_mut(number) {
                 *old = part;
@@ -341,7 +342,7 @@ impl<'s> CounterDraft<'s> {
             }
         }
         let mut output = Vec::new();
-        let mut changes = Changes {
+        let mut changes = CounterUpdates {
             parts: BTreeMap::new(),
             index: BTreeMap::new(),
         };
@@ -351,7 +352,7 @@ impl<'s> CounterDraft<'s> {
             for counter in &counters {
                 put_u32(&mut data, *counter);
             }
-            data.resize(BLOCK_SIZE, 0);
+            let data = padded(data);
             let used = counters.iter().filter(|counter| **counter > 0).count();
             let on_disk = usize::try_from(self.base.size_of(number)).unwrap_or(0);
             let new = Part {
@@ -371,7 +372,7 @@ impl<'s> CounterDraft<'s> {
                     put_u32(&mut data, part.free);
                 }
             }
-            data.resize(BLOCK_SIZE, 0);
+            let data = padded(data);
             changes.index.insert(number, Pointer::new(place, &data));
             output.push((place, data));
         }
@@ -398,7 +399,7 @@ pub(crate) struct Finished {
     /// The pointers to all index blocks.
     pub(crate) index: Vec<Option<Pointer>>,
     /// What the counters in memory need after the save.
-    pub(crate) changes: Changes,
+    pub(crate) changes: CounterUpdates,
     /// Blocks with counters that the store did not have before.
     pub(crate) added: u64,
     /// Free blocks after the save.

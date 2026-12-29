@@ -138,21 +138,26 @@ impl<D: Disk> Store<D> {
             return Err(Error::DiskSize);
         }
         let mut last: Option<Header> = None;
-        for block in PLACES.into_iter().flatten() {
-            let mut data = vec![0; BLOCK_SIZE];
-            // A block that the disk cannot read is a damaged copy.
-            if disk.read(block, &mut data).is_err() {
-                continue;
-            }
-            match Header::from_block(&data) {
-                Found::Nothing => {}
-                Found::Unknown => return Err(Error::UnknownFormat),
-                Found::Header(header) => {
-                    if last.as_ref().is_none_or(|last| last.save < header.save) {
-                        last = Some(header);
+        let mut can_read = true;
+        for place in PLACES {
+            let mut bad_copies = 0;
+            for block in place {
+                let mut data = vec![0; BLOCK_SIZE];
+                if disk.read(block, &mut data).is_err() {
+                    bad_copies = i32::saturating_add(bad_copies, 1);
+                    continue;
+                }
+                match Header::from_block(&data) {
+                    Found::Nothing => {}
+                    Found::Unknown => return Err(Error::UnknownFormat),
+                    Found::Header(header) => {
+                        if last.as_ref().is_none_or(|last| last.save < header.save) {
+                            last = Some(header);
+                        }
                     }
                 }
             }
+            can_read &= bad_copies < 2;
         }
         let Some(header) = last else {
             return Self::create(disk, sizes);
@@ -166,6 +171,11 @@ impl<D: Disk> Store<D> {
         // earlier saves use, so this one must be safe first. After an error, the
         // store is read only.
         let _: Result<()> = blocks.flush();
+        if !can_read {
+            // The disk cannot read both copies of one place, and this can be the
+            // newest save. The next save would use its blocks.
+            blocks.stop();
+        }
         Ok(Self {
             blocks,
             counters: Counters::open(header.blocks, &header.sizes, &header.index),

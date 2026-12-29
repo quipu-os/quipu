@@ -99,11 +99,10 @@ fn one_change_has_one_item_for_each_object() {
         base: FIRST,
         contents: b"2",
     };
-    let later = Error::ChangedLater {
-        object: a,
-        current: SECOND,
-    };
-    assert_eq!(refused(&mut store, run, &[write, remove(a)]), later);
+    assert_eq!(
+        refused(&mut store, run, &[write, remove(a)]),
+        Error::SameObject
+    );
     let setting = Item::NewSetting {
         key: "edit/width",
         value: "80",
@@ -270,7 +269,7 @@ fn only_an_empty_folder_can_be_removed() {
 }
 
 #[test]
-fn names_have_rules() {
+fn name_outside_the_rules_is_refused() {
     let mut store = new_store();
     let run = start(&mut store, "edit");
     let a = new_file(&mut store, run, "a", b"");
@@ -303,7 +302,7 @@ fn names_have_rules() {
 }
 
 #[test]
-fn settings_have_rules() {
+fn setting_outside_the_rules_is_refused() {
     let mut store = new_store();
     let run = start(&mut store, "edit");
     let long = format!("edit/{}", "x".repeat(251));
@@ -377,7 +376,7 @@ fn folder_has_no_contents() {
 }
 
 #[test]
-fn change_has_limits() {
+fn change_over_a_limit_is_refused() {
     let mut store = Store::open(MemoryDisk::new(16 << 10)).unwrap();
     let run = start(&mut store, "copy");
     assert_eq!(refused(&mut store, run, &[]), Error::EmptyChange);
@@ -401,7 +400,7 @@ fn change_has_limits() {
 }
 
 #[test]
-fn run_has_rules() {
+fn run_with_a_wrong_program_or_command_is_refused() {
     let mut store = new_store();
     for program in ["", "Edit", "4edit", "my program", "é"] {
         let error = store.start_run(&NewRun::new(program, ""), Time(1));

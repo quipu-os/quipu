@@ -14,6 +14,7 @@ use core::num::NonZero;
 
 use crate::blocks::{Blocks, Pointer};
 use crate::bytes::Fields;
+use crate::change::MOST_CONTENTS;
 use crate::checksum::crc32c;
 use crate::disk::{BLOCK_SIZE, Disk};
 use crate::draft::{Draft, padded};
@@ -29,13 +30,29 @@ pub(crate) fn block_count(size: u64, sizes: &Sizes) -> u64 {
     if size <= u64::from(sizes.inline) {
         return 0;
     }
+    level_sizes(size, sizes).iter().sum()
+}
+
+/// Returns the number of blocks in each level. The first level has the data, and
+/// the version has the pointers to the last one.
+fn level_sizes(size: u64, sizes: &Sizes) -> Vec<u64> {
     let mut level = size.div_ceil(BLOCK);
-    let mut count = level;
-    while level > u64::from(sizes.version) {
+    let mut all = vec![level];
+    while level > u64::from(sizes.version.max(1)) {
         level = level.div_ceil(u64::from(sizes.pointer_block.max(2)));
-        count = count.saturating_add(level);
+        all.push(level);
     }
-    count
+    all
+}
+
+/// Returns true when the levels and the pointers fit the size. Other contents are
+/// damaged, and could give a very large number of blocks.
+fn fit_together(sizes: &Sizes, levels: u8, size: u64, pointers: &[Pointer]) -> bool {
+    let all = level_sizes(size, sizes);
+    let last = all.last().and_then(|last| usize::try_from(*last).ok());
+    usize::try_from(size).is_ok_and(|size| size <= MOST_CONTENTS)
+        && all.len() == usize::from(levels).saturating_add(1)
+        && last == Some(pointers.len())
 }
 
 /// Copies a part of the contents, from byte `from` on. Returns the number of
@@ -60,8 +77,13 @@ pub(crate) fn read<D: Disk>(
             to.copy_from_slice(data.ok_or(Error::ContentsDamaged)?);
         }
         Contents::Blocks {
-            levels, pointers, ..
+            levels,
+            size,
+            pointers,
         } => {
+            if !fit_together(sizes, *levels, *size, pointers) {
+                return Err(Error::ContentsDamaged);
+            }
             let first = from / BLOCK;
             let skip = usize::try_from(from % BLOCK).unwrap_or(0);
             let bytes = skip.saturating_add(count);
@@ -305,11 +327,16 @@ fn old_levels<D: Disk>(
     contents: &Contents,
 ) -> Vec<OldBlocks> {
     let Contents::Blocks {
-        levels, pointers, ..
+        levels,
+        size,
+        pointers,
     } = contents
     else {
         return vec![];
     };
+    if !fit_together(sizes, *levels, *size, pointers) {
+        return vec![];
+    }
     let mut all = vec![pointers.clone()];
     for _ in 0..*levels {
         let level = all.last().map_or_default(Vec::as_slice);

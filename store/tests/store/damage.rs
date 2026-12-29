@@ -25,7 +25,7 @@ fn try_to_save(store: &mut Store<MemoryDisk>) -> Result<(), Error> {
 }
 
 /// Damages one block with contents. Only the objects that use it give an error.
-fn damaged_contents(model: &Model, disk: MemoryDisk) -> usize {
+fn damaged_contents(model: &Model, disk: MemoryDisk) {
     let mut store = Store::open(disk).unwrap();
     let errors = model.compare(&mut store);
     assert!(
@@ -55,7 +55,6 @@ fn damaged_contents(model: &Model, disk: MemoryDisk) -> usize {
         save(&mut store, run, item).unwrap();
         assert_eq!(contents(&mut store, first, base.0 + 1).unwrap(), new);
     }
-    1
 }
 
 /// Damages one block of the record. The store finds this when it reads the block,
@@ -93,7 +92,7 @@ fn damaged_record(model: &Model, disk: MemoryDisk, is_node: bool) -> usize {
 #[test]
 fn changed_byte_in_any_block_gives_an_error_and_never_wrong_data() {
     let mut damaged = [0, 0];
-    let mut found = [0, 0];
+    let mut found = 0;
     for seed in 0..40 {
         let mut random = Random(seed);
         let sizes = if seed % 4 > 0 {
@@ -122,20 +121,19 @@ fn changed_byte_in_any_block_gives_an_error_and_never_wrong_data() {
                 assert_eq!(world.saved.compare(&mut store), []);
             } else if image.contents.contains(block) {
                 damaged[0] += 1;
-                found[0] += damaged_contents(&world.saved, disk);
+                damaged_contents(&world.saved, disk);
             } else {
                 damaged[1] += 1;
-                found[1] += damaged_record(&world.saved, disk, image.nodes.contains(block));
+                found += damaged_record(&world.saved, disk, image.nodes.contains(block));
             }
         }
     }
     println!("damaged blocks with contents: {}, all found", damaged[0]);
     println!(
-        "damaged blocks of the record: {}, found: {}",
-        damaged[1], found[1]
+        "damaged blocks of the record: {}, found: {found}",
+        damaged[1]
     );
-    assert_eq!(damaged[0], found[0]);
-    assert!(damaged[0] > 500 && found[1] > 400);
+    assert!(damaged[0] > 500 && found > 400);
 }
 
 #[test]
@@ -196,4 +194,22 @@ fn different_blocks_with_the_same_checksum_are_not_shared() {
     assert!(contents(&mut store, object, 1).unwrap() == first);
     assert!(contents(&mut store, object, 2).unwrap() == second);
     assert_eq!(check(store.disk()).contents.len(), 3);
+}
+
+#[test]
+fn run_ends_and_reads_are_not_kept_when_the_store_is_read_only() {
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    let file = new_file(&mut store, run, "a", b"");
+    let mut disk = store.into_disk();
+    // The flush at the start still works.
+    disk.good_writes = 1;
+    let mut store = Store::open(disk).unwrap();
+    let runs = [start(&mut store, "edit"), start(&mut store, "copy")];
+    assert_eq!(store.end_run(runs[0], Time(2), 0), Err(Error::WriteFailed));
+    assert_eq!(store.end_run(runs[0], Time(2), 0), Err(Error::NoRun));
+    store.open_object(runs[1], file, Time(3)).unwrap();
+    assert_eq!(store.reads(runs[1]).unwrap(), []);
+    assert_eq!(store.end_run(runs[1], Time(4), 0), Err(Error::ReadOnly));
+    assert_eq!(store.end_run(runs[1], Time(4), 0), Err(Error::NoRun));
 }

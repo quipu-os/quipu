@@ -69,16 +69,3 @@ pub(crate) fn crc32c(data: &[u8]) -> u32 {
     }
     !value
 }
-
-#[cfg(test)]
-mod tests {
-    use super::crc32c;
-
-    #[test]
-    fn published_check_values() {
-        // The check value of CRC-32C, and two examples of RFC 3720, B.4.
-        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
-        assert_eq!(crc32c(&[0; 32]), 0x8a91_36aa);
-        assert_eq!(crc32c(&[0xff; 32]), 0x62a8_ab43);
-    }
-}

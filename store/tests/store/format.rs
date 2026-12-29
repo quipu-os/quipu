@@ -6,8 +6,8 @@ use quipu_store::{Item, Sizes, Store, Time, VersionNumber};
 
 use crate::support::disk::MemoryDisk;
 use crate::support::{HOME, bytes, new_file, new_folder, new_store, save, start};
-use crate::tool::FULL;
 use crate::tool::check::check;
+use crate::tool::{FULL, checksum};
 
 #[test]
 fn new_store_has_the_header_of_the_format() {
@@ -166,4 +166,13 @@ fn tree_shrinks_when_all_files_are_removed() {
         check(store.disk());
         assert_eq!(store.list(HOME).unwrap(), []);
     }
+}
+
+/// The disk images prove that the library has the same checksum as the tool.
+#[test]
+fn checksum_has_the_published_values() {
+    // The check value of CRC-32C, and two examples of RFC 3720, B.4.
+    assert_eq!(checksum(b"123456789"), 0xe306_9283);
+    assert_eq!(checksum(&[0; 32]), 0x8a91_36aa);
+    assert_eq!(checksum(&[0xff; 32]), 0x62a8_ab43);
 }
