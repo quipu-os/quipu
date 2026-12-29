@@ -119,7 +119,10 @@ mod tests {
 
     /// Takes all pages and returns their addresses, from low to high.
     fn take_all(free: &mut FreePages) -> Vec<u64> {
-        let mut pages: Vec<u64> = iter::from_fn(|| free.take()).map(Page::address).collect();
+        // A list that gives a page again and again must not use up the memory
+        // of the computer.
+        let pages = iter::from_fn(|| free.take()).take(1000);
+        let mut pages: Vec<u64> = pages.map(Page::address).collect();
         pages.sort_unstable();
         pages
     }
