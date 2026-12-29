@@ -16,7 +16,9 @@ its own part.
 
 ## Status
 
-The project is at its start. There is no system to run yet.
+The project is at its start. There is no system to run yet. The library that
+keeps the files and their history is in [store](store), and its tests run on
+Linux.
 
 The first milestone is a text shell in a virtual machine (QEMU, 64-bit x86).
 There, two programs change your files, and you undo the changes of only one.

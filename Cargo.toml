@@ -1,5 +1,5 @@
 [workspace]
-members = ["xtask"]
+members = ["store", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -57,3 +57,7 @@ std_instead_of_core = "warn"
 # Code that must not stay in a commit.
 dbg_macro = "warn"
 mem_forget = "warn"
+
+# The tests calculate many checksums. With this, they need seconds, not minutes.
+[profile.test]
+opt-level = 2
