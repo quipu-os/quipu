@@ -160,8 +160,14 @@ impl<D: Disk> Store<D> {
         if header.blocks > size {
             return Err(Error::DiskSize);
         }
+        let mut blocks = Blocks::new(disk, header.blocks);
+        // The disk can still have this save in its memory, when the store starts
+        // again without a power failure. The next save writes over blocks that only
+        // earlier saves use, so this one must be safe first. After an error, the
+        // store is read only.
+        let _: Result<()> = blocks.flush();
         Ok(Self {
-            blocks: Blocks::new(disk, header.blocks),
+            blocks,
             counters: Counters::open(header.blocks, &header.sizes, &header.index),
             tree: Tree::open(header.root, header.sizes.node),
             active: BTreeMap::new(),
@@ -214,16 +220,18 @@ impl<D: Disk> Store<D> {
         self.blocks.disk()
     }
 
-    /// Returns true when the store found damage and does not write any more.
+    /// Returns true when the store does not write any more, because it found damage,
+    /// or because the disk had an error in a write or a flush.
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.blocks.is_stopped()
     }
-    /// Starts a run. Its number is larger than the number of each earlier run.
+
+    /// Starts a run. Its number is larger than the number of each run in the record.
     ///
-    /// The run goes to the disk with the next save, or with its end. A power
-    /// failure before this removes the run from the record, but then it also
-    /// changed nothing.
+    /// The run goes to the disk with the next save, or with its end. After a power
+    /// failure before this, the run is not in the record, and the next run can get
+    /// its number. But then the run also changed nothing.
     ///
     /// This also works when the store is read only.
     ///
@@ -334,7 +342,7 @@ impl<D: Disk> Store<D> {
     ///
     /// # Errors
     ///
-    /// After an error, the store is the same as before.
+    /// After an error, the store shows the same as before.
     ///
     /// - [`Error::NoRun`] when the run did not start, or it ended.
     /// - [`Error::ReadOnly`] when the store does not write any more.

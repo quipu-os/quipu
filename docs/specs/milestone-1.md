@@ -603,6 +603,12 @@ changes then says this.
 When the power stops before the header is complete, the last header is still
 correct, and the store opens the last save. Nothing needs a repair.
 
+At the start, the store does a flush after it reads the headers. The store can
+start again without a power failure, and then the last save can still be in the
+memory of the disk. The next save writes over blocks that only earlier saves use,
+so the last save must be safe first. When this flush gives an error, the store
+writes nothing until the next start.
+
 #### Header
 
 There are two places for a header, and each place has two copies: blocks 0 and

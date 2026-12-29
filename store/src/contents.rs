@@ -138,6 +138,11 @@ fn next_level<D: Disk>(
     Ok(next)
 }
 
+/// How many old blocks with the same checksum the store compares with a new block.
+/// A program can make many different blocks with one checksum, and this must not
+/// make its save slow for all others.
+const MOST_COMPARED: usize = 8;
+
 /// The blocks of one level of the old version, which the new version can share.
 #[derive(Default)]
 struct OldBlocks {
@@ -170,15 +175,23 @@ impl OldBlocks {
     ) -> Option<Pointer> {
         let places = self.by_checksum.get(&checksum)?;
         let same = places.iter().filter(|other| **other == place);
+        let mut compared = 0;
         for place in same.chain(places) {
+            let Some(block) = self.blocks.get_mut(*place) else {
+                continue;
+            };
+            let Some(pointer) = *block else {
+                continue;
+            };
             // Two different blocks can have the same checksum, so the bytes decide.
             // A damaged block is not equal to anything.
-            if let Some(block) = self.blocks.get_mut(*place)
-                && let Some(pointer) = *block
-                && blocks.read_contents(pointer).is_ok_and(|old| old == data)
-            {
+            if blocks.read_contents(pointer).is_ok_and(|old| old == data) {
                 *block = None;
                 return Some(pointer);
+            }
+            compared = usize::saturating_add(compared, 1);
+            if compared == MOST_COMPARED {
+                break;
             }
         }
         None

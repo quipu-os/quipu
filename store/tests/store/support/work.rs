@@ -410,7 +410,7 @@ impl World {
         let items: Vec<_> = work.iter().map(Work::item).collect();
         let (run, time) = (self.active_run(), self.time());
         let mut after = self.now.clone();
-        let writes = self.store.disk().log.len();
+        let writes = self.store.disk().writes();
         let available = self.available();
         match (
             self.store.change(run, time, &items),
@@ -422,11 +422,7 @@ impl World {
                 self.now = after;
                 self.counts.changes += 1;
                 // The header has two copies.
-                let events = &self.store.disk().log[writes..];
-                let blocks = events
-                    .iter()
-                    .filter(|event| matches!(event, Event::Write(..)));
-                let blocks = blocks.count() - 2;
+                let blocks = self.store.disk().writes() - writes - 2;
                 assert!(
                     blocks <= available,
                     "{blocks} of {available} available blocks"
@@ -449,7 +445,7 @@ impl World {
             (found, expected) => panic!("{found:?} and not {expected:?} for {items:?}"),
         }
         assert_eq!(
-            self.store.disk().log.len(),
+            self.store.disk().writes(),
             writes,
             "a write without a change"
         );
@@ -488,12 +484,29 @@ impl World {
         for _ in 0..TRIES {
             self.restart();
             let (before, disk) = (self.saved.clone(), self.store.disk().clone());
+            let start = disk.log.len();
             if self.change() {
-                let events = self.store.disk().log.clone();
+                let events = self.store.disk().log[start..].to_vec();
                 return Some((before, disk, events));
             }
         }
         None
+    }
+
+    /// The store starts again without a power failure, before the last flush of a
+    /// save. So the disk still has data that is not safe. Then the store makes one
+    /// more save. Returns the disk before both saves, all writes, and the number of
+    /// writes when the store was open again.
+    pub(crate) fn save_after_a_restart(&mut self) -> Option<(MemoryDisk, Vec<Event>, usize)> {
+        let (_, before, mut events) = self.one_save()?;
+        events.pop();
+        let mut disk = self.store.disk().clone();
+        disk.log = events;
+        self.restart_with(disk);
+        let open = self.store.disk().log.len();
+        (0..TRIES)
+            .any(|_| self.change())
+            .then(|| (before, self.store.disk().log.clone(), open))
     }
 
     /// The power fails at some time in a change.
@@ -526,7 +539,8 @@ impl World {
     /// The disk gives an error at some time in a change.
     fn write_error(&mut self) {
         let mut disk = self.store.disk().clone();
-        disk.good_writes = self.random.below(12);
+        // The start of the store does one flush.
+        disk.good_writes = 1 + self.random.below(12);
         self.restart_with(disk);
         let mut before = self.saved.clone();
         for _ in 0..TRIES {

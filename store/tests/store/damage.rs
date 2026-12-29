@@ -62,6 +62,7 @@ fn damaged_contents(model: &Model, disk: MemoryDisk) -> usize {
 /// and then it never writes.
 fn damaged_record(model: &Model, disk: MemoryDisk, is_node: bool) -> usize {
     let mut store = Store::open(disk).unwrap();
+    let writes = store.disk().writes();
     let errors = model.compare(&mut store);
     assert_eq!(
         !errors.is_empty(),
@@ -83,7 +84,7 @@ fn damaged_record(model: &Model, disk: MemoryDisk, is_node: bool) -> usize {
     }
     if saved.is_err() {
         assert!(store.is_read_only());
-        assert_eq!(store.disk().log.len(), 0, "a write after damage");
+        assert_eq!(store.disk().writes(), writes, "a write after damage");
         assert_eq!(try_to_save(&mut store), Err(Error::ReadOnly));
     }
     usize::from(saved.is_err())

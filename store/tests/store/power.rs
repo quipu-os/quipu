@@ -116,3 +116,29 @@ fn power_failure_while_the_store_is_new_gives_a_new_store() {
         }
     }
 }
+
+/// What the store shows after its start must stay, also when the power fails later.
+#[test]
+fn power_failure_after_a_restart_keeps_the_last_save() {
+    let failures = each_seed(20, |seed| {
+        let mut world = World::almost_full(seed);
+        let Some((disk, events, open)) = world.save_after_a_restart() else {
+            return 0;
+        };
+        let last = ChangeNumber(world.saved.changes.len() as u64 - 1);
+        let mut count = 0;
+        for end in open..=events.len() {
+            for failure in [Failure::Nothing, Failure::Mixed, Failure::Mixed] {
+                let failed = fail(&disk, &events[..end], failure, &mut world.random);
+                let mut store = Store::open(failed.clone()).unwrap();
+                assert!(store.find_change(last).unwrap().is_some());
+                check(&failed);
+                count += 1;
+            }
+        }
+        count
+    });
+    let failures = failures.iter().sum::<usize>();
+    println!("{failures} power failures after a restart");
+    assert!(failures > 1000);
+}

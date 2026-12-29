@@ -9,8 +9,9 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 /// Why the store did not do something.
 ///
-/// After an error, the store has the same objects, versions and record as before
-/// the call.
+/// After an error, the store shows the same objects, versions and record as before
+/// the call. Only after [`WriteFailed`](Error::WriteFailed) can the next start find
+/// the change on the disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The disk has no complete store, and it is not empty.
@@ -28,7 +29,8 @@ pub enum Error {
     /// The disk could not write. The store does not write any more until the next
     /// start, because it does not know which data arrived.
     WriteFailed,
-    /// The store does not write, because it found damage before.
+    /// The store does not write, because it found damage before, or because the disk
+    /// had an error.
     ReadOnly,
     /// There is no free block for this change.
     DiskFull,
@@ -74,7 +76,7 @@ impl fmt::Display for Error {
             Self::RecordDamaged => "the record is damaged",
             Self::ContentsDamaged => "the contents of this file are damaged",
             Self::WriteFailed => "the disk could not write",
-            Self::ReadOnly => "the store does not write, because it found damage",
+            Self::ReadOnly => "the store does not write, because of an earlier error",
             Self::DiskFull => "the disk is full",
             Self::NoRun => "the run did not start, or it ended",
             Self::NoObject => "there is no such object",

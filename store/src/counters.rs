@@ -214,29 +214,25 @@ impl<'s> CounterDraft<'s> {
         if self.available <= self.reserve {
             return Err(Error::DiskFull);
         }
-        let mut start = self.next;
+        let (first, place) = self.base.place(self.next).unwrap_or_default();
+        let later = first.saturating_add(1)..self.base.parts.len();
         // The search starts inside a part. Thus it sees this part two times.
-        for _ in 0..=self.base.parts.len() {
-            let Some((part, place)) = self.base.place(start) else {
-                start = 0;
-                continue;
-            };
-            if let Some(skip) = self.find(blocks, part, place)? {
-                let block = start.saturating_add(skip);
+        let parts = later.chain(0..=first).map(|part| (part, 0));
+        for (part, place) in [(first, place)].into_iter().chain(parts) {
+            if let Some(place) = self.find(blocks, part, place)? {
+                let start = u64::try_from(part).unwrap_or(u64::MAX);
+                let block = start
+                    .saturating_mul(self.base.part_size)
+                    .saturating_add(place);
                 self.set(blocks, block, |_| Some(1))?;
                 self.next = block.saturating_add(1);
                 return Ok(block);
             }
-            let used = u64::try_from(place).unwrap_or(0);
-            start = start
-                .saturating_sub(used)
-                .saturating_add(self.base.part_size);
         }
         Err(Error::DiskFull)
     }
 
-    /// Finds an available block in a part, from `place` on. Returns its distance
-    /// from `place`.
+    /// Finds an available block in a part, from `place` on. Returns its place.
     fn find<D: Disk>(
         &mut self,
         blocks: &mut Blocks<D>,
@@ -254,10 +250,8 @@ impl<'s> CounterDraft<'s> {
         Ok((0..on_disk)
             .zip(old.iter().zip(new))
             .skip(place)
-            .map(|(_, counters)| counters)
-            .zip(0..)
-            .find(|(counters, _)| *counters == (&0, &0))
-            .map(|(_, distance)| distance))
+            .find(|(_, counters)| *counters == (&0, &0))
+            .map(|(place, _)| place))
     }
 
     /// Gives a block the counter 1. This is for the headers of a new store, which

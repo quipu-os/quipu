@@ -287,13 +287,10 @@ impl Tree {
             mut last_key,
         } = self.updated(draft, self.root, &updates)?;
         loop {
-            let nodes = match node {
-                // A root with one pointer is not necessary.
-                Node::Pointers(children) if children.len() < 2 => children,
-                _ => self.write(draft, node, last_key.as_deref())?,
-            };
+            let nodes = self.write(draft, node, last_key.as_deref())?;
             match nodes.as_slice() {
-                [] => return Self::create(draft),
+                // The record always has runs and changes, so it is never empty.
+                [] => return Err(draft.blocks.damaged()),
                 [(_, root)] => return Ok(*root),
                 _ => (node, last_key) = (Node::Pointers(nodes), None),
             }

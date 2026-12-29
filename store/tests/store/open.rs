@@ -17,6 +17,8 @@ fn empty_disk_gets_a_new_store() {
     let disk = new_store(SMALLEST);
     // The header starts with this text and the format number 1.
     assert_eq!(&disk.block(0)[..12], b"QUIPUFMT\x01\0\0\0");
+    // No parts of the format that a program must know, or can ignore.
+    assert_eq!(disk.block(0)[12..20], [0; 8]);
     assert_eq!(disk.block(0), disk.block(1));
     let mut store = Store::open(disk).unwrap();
     assert_eq!(store.list(ObjectNumber::HOME).unwrap(), []);
@@ -28,7 +30,18 @@ fn opening_a_store_writes_nothing() {
     let mut disk = new_store(SMALLEST);
     disk.log.clear();
     let disk = Store::open(disk).unwrap().into_disk();
-    assert_eq!(disk.log.len(), 0);
+    assert_eq!(disk.writes(), 0);
+}
+
+/// The store cannot know that the save is safe, so it must not write over blocks of
+/// the save before it.
+#[test]
+fn store_on_a_disk_that_cannot_flush_is_read_only() {
+    let mut disk = new_store(SMALLEST);
+    disk.good_writes = 0;
+    let mut store = Store::open(disk).unwrap();
+    assert!(store.is_read_only());
+    assert_eq!(store.list(ObjectNumber::HOME).unwrap(), []);
 }
 
 #[test]

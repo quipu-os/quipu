@@ -42,7 +42,7 @@ pub struct RunNumber(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangeNumber(pub u64);
 
-/// Milliseconds since 1 January 1970, UTC.
+/// Milliseconds since 1 January 1970, UTC. In the record, 0 means "not known".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Time(pub u64);
 

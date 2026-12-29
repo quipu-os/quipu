@@ -25,6 +25,8 @@ pub(crate) struct MemoryDisk {
     pub(crate) blocks: BTreeMap<u64, Block>,
     /// All writes and flushes in their order.
     pub(crate) log: Vec<Event>,
+    /// The number of blocks that the store read.
+    pub(crate) reads: usize,
     /// Writes and flushes that still work. After them, each one gives an error.
     pub(crate) good_writes: usize,
     /// Reading one of these blocks gives an error.
@@ -37,9 +39,16 @@ impl MemoryDisk {
             size,
             blocks: BTreeMap::new(),
             log: Vec::new(),
+            reads: 0,
             good_writes: usize::MAX,
             bad_blocks: Vec::new(),
         }
+    }
+
+    /// The number of blocks that the store wrote.
+    pub(crate) fn writes(&self) -> usize {
+        let is_write = |event: &&Event| matches!(event, Event::Write(..));
+        self.log.iter().filter(is_write).count()
     }
 
     /// The contents of a block. A block that nobody wrote has only zeros.
@@ -77,6 +86,7 @@ impl Disk for MemoryDisk {
 
     fn read(&mut self, first: u64, data: &mut [u8]) -> Result<(), DiskError> {
         for (number, part) in (first..).zip(data.as_chunks_mut::<BLOCK_SIZE>().0) {
+            self.reads += 1;
             if self.bad_blocks.contains(&number) {
                 return Err(DiskError);
             }

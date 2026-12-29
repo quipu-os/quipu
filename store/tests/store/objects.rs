@@ -2,12 +2,13 @@
 
 //! Files, folders and settings, and their versions.
 
-use crate::support::disk::{Event, MemoryDisk};
+use crate::support::disk::MemoryDisk;
 use crate::support::{
     HOME, SETTINGS, bytes, contents, new_file, new_folder, new_store, open_again, save, start,
 };
-use crate::tool::check::check;
-use quipu_store::{Item, Kind, ObjectNumber, Store, Time, VersionNumber};
+use crate::tool::check::{check, header};
+use crate::tool::{checksum, u64_at};
+use quipu_store::{Error, Item, Kind, ObjectNumber, Store, Time, VersionNumber};
 
 /// Sizes on each side of a limit: in the version, one block, 32 pointers in the
 /// version, and one or more pointer blocks.
@@ -203,14 +204,9 @@ fn setting_is_the_same_object_after_it_was_removed() {
 
 /// The number of blocks that a save wrote, without the two copies of the header.
 fn written(store: &mut Store<MemoryDisk>, work: impl FnOnce(&mut Store<MemoryDisk>)) -> usize {
-    let before = store.disk().log.len();
+    let before = store.disk().writes();
     work(store);
-    let events = &store.disk().log[before..];
-    events
-        .iter()
-        .filter(|event| matches!(event, Event::Write(..)))
-        .count()
-        - 2
+    store.disk().writes() - before - 2
 }
 
 #[test]
@@ -300,4 +296,84 @@ fn tree_has_few_empty_places() {
     let used = sizes.sum::<usize>() * 100 / (image.nodes.len() * 4096);
     println!("{used} percent of the tree is used");
     assert!(used > 75, "{used} percent");
+}
+
+#[test]
+fn disk_is_full_only_when_few_blocks_are_free() {
+    for size in [1024, 1025, 1100] {
+        let mut store = Store::open(MemoryDisk::new(size)).unwrap();
+        let run = start(&mut store, "edit");
+        let file = new_file(&mut store, run, "a", &bytes(0, 3000));
+        let error = (1..).find_map(|base| {
+            let contents = &[bytes(0, 3000), u32::to_le_bytes(base).to_vec()].concat();
+            let base = VersionNumber(base);
+            save(
+                &mut store,
+                run,
+                Item::Contents {
+                    object: file,
+                    base,
+                    contents,
+                },
+            )
+            .err()
+        });
+        assert_eq!(error, Some(Error::DiskFull));
+        // 64 blocks are the reserve, and one save needs about 6 blocks.
+        let free = u64_at(&header(store.disk()), 80);
+        assert!(
+            (64..64 + 12).contains(&free),
+            "{free} free blocks of {size}"
+        );
+    }
+}
+
+/// A program can make blocks that are different and have the same checksum.
+#[test]
+fn equal_checksums_do_not_make_a_save_slow() {
+    // Adding this pattern at any place does not change a CRC-32C.
+    let pattern = (0x1_05ec_76f1_u64 << 7).to_le_bytes();
+    let block = |number: usize| {
+        let mut block = [0; 4096];
+        for bit in 0..10 {
+            if number >> bit & 1 == 1 {
+                block[bit * 8..][..8].copy_from_slice(&pattern);
+            }
+        }
+        block
+    };
+    assert_eq!(checksum(&block(3)), checksum(&block(0)));
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    let old: Vec<_> = (0..200).flat_map(block).collect();
+    let new: Vec<_> = (200..400).flat_map(block).collect();
+    let file = new_file(&mut store, run, "a", &old);
+    let before = store.disk().reads;
+    let base = VersionNumber(1);
+    save(
+        &mut store,
+        run,
+        Item::Contents {
+            object: file,
+            base,
+            contents: &new,
+        },
+    )
+    .unwrap();
+    let reads = store.disk().reads - before;
+    assert!(reads < 200 * 10, "{reads} blocks read");
+    assert!(contents(&mut store, file, 2).unwrap() == new);
+}
+
+#[test]
+fn record_stays_in_memory() {
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    for number in 0..200 {
+        new_file(&mut store, run, &format!("file {number}"), b"");
+    }
+    let first = store.list(HOME).unwrap();
+    let before = store.disk().reads;
+    assert_eq!(store.list(HOME).unwrap(), first);
+    assert_eq!(store.disk().reads, before);
 }
