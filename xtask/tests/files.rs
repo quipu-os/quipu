@@ -76,6 +76,22 @@ fn new_disk_has_1_gib_of_zeros_and_uses_no_space() {
 }
 
 #[test]
+fn disk_with_a_partition_table_is_refused() {
+    let disk = folder("partitions").join("disk.img");
+    // The first and the second place of the table (GPT).
+    for place in [512, 1024 * 1024 - 512] {
+        let mut content = vec![0; 1024 * 1024];
+        content[place..place + 8].copy_from_slice(b"EFI PART");
+        fs::write(&disk, &content).unwrap();
+
+        let error = disk::prepare(&disk).unwrap_err().to_string();
+
+        assert!(error.contains("partition table"), "{error}");
+        assert!(fs::read(&disk).unwrap() == content);
+    }
+}
+
+#[test]
 fn disk_that_exists_does_not_change() {
     let disk = folder("old-disk").join("disk.img");
     fs::write(&disk, "my files").unwrap();

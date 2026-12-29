@@ -252,6 +252,8 @@ extern "C" fn interrupt(frame: &Frame) {
         NOTHING => {}
         _ => error(frame),
     }
+    #[cfg(feature = "tests")]
+    super::tests::change_registers();
 }
 
 /// Writes the error of the processor to the log and stops the kernel.

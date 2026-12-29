@@ -133,6 +133,21 @@ fn check_timer(timer: &Timer) {
     }
 }
 
+/// Changes each register that a function does not have to restore. Without
+/// this, a small interrupt handler could keep some of them by chance.
+pub(super) fn change_registers() {
+    // SAFETY: The compiler knows that these registers change.
+    unsafe {
+        asm!(
+            "mov eax, 99", "mov ecx, eax", "mov edx, eax", "mov esi, eax", "mov edi, eax",
+            "mov r8d, eax", "mov r9d, eax", "mov r10d, eax", "mov r11d, eax",
+            out("rax") _, out("rcx") _, out("rdx") _, out("rsi") _, out("rdi") _,
+            out("r8") _, out("r9") _, out("r10") _, out("r11") _,
+            options(nomem, nostack),
+        );
+    }
+}
+
 /// Gives each register its own number, waits for an interrupt, and compares the
 /// numbers. Returns 0 when one of them is different.
 #[unsafe(naked)]
