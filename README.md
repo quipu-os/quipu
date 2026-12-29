@@ -16,7 +16,8 @@ its own part.
 
 ## Status
 
-The project is at its start. There is no system to run yet.
+The project is at its start. The kernel starts in QEMU and writes a log. There
+are no programs yet.
 
 The first milestone is a text shell in a virtual machine (QEMU, 64-bit x86).
 There, two programs change your files, and you undo the changes of only one.
@@ -30,6 +31,22 @@ You need [rustup](https://rustup.rs). It installs the correct Rust version from
 cargo build --workspace
 cargo test --workspace
 ```
+
+To start the system, you need Linux with QEMU, the UEFI firmware for QEMU,
+mtools and a C compiler:
+
+- Arch Linux: `qemu-desktop edk2-ovmf mtools gcc`
+- Debian and Ubuntu: `qemu-system-x86 qemu-system-gui ovmf mtools fdisk gcc`
+
+```sh
+cargo xtask run    # build the start image and start it in QEMU
+cargo xtask test   # start the system in QEMU and check it
+```
+
+The first start downloads the bootloader [Limine](https://limine-bootloader.org)
+and checks its SHA-256. The files of the system are on the virtual disk
+`disk.img`. A new start does not change this disk. Delete the file to get an
+empty disk.
 
 ## Documents
 

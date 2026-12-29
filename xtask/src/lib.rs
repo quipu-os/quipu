@@ -8,6 +8,7 @@ pub mod disk;
 pub mod image;
 pub mod limine;
 pub mod machine;
+pub mod run;
 
 use core::error::Error;
 use std::path::{Path, PathBuf};

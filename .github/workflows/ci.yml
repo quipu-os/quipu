@@ -39,6 +39,10 @@ jobs:
       - name: Install the Rust version of rust-toolchain.toml
         run: rustup toolchain install
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check the kernel for its own target
+        run: |
+          cargo clippy --package kernel --target x86_64-unknown-none --locked -- -D warnings
+          cargo clippy --package kernel --target x86_64-unknown-none --features tests --locked -- -D warnings
       - name: Check the documentation comments
         run: cargo doc --workspace --no-deps --locked
         env:
@@ -58,3 +62,11 @@ jobs:
         run: rustup toolchain install
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
+      - name: Install QEMU and the tools for the start image
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 seabios ovmf mtools fdisk
+      - name: Permit KVM when this computer has it
+        run: if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Start the system in QEMU and check it
+        run: cargo xtask test

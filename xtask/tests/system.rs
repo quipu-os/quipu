@@ -11,7 +11,8 @@
 
 use core::time::Duration;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -122,6 +123,62 @@ fn start_image_starts_the_kernel_with_bios() {
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with BIOS");
     system.wait_for("the kernel is ready");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn start_does_not_write_to_the_disk() {
+    for firmware in [Firmware::Uefi, Firmware::Bios] {
+        let mut system = System::start(firmware);
+        system.wait_for("the kernel is ready");
+        // Each write to the empty file would use space on the computer.
+        let disk = fs::metadata(system.folder.join("disk.img")).unwrap();
+        assert_eq!(disk.blocks(), 0);
+    }
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn virtual_machine_has_the_devices_of_the_specification() {
+    let folder = repository().join("target/system-tests/devices");
+    fs::create_dir_all(&folder).unwrap();
+    let image = folder.join("start.img");
+    let store = folder.join("disk.img");
+    fs::write(&image, [0; 512]).unwrap();
+    disk::prepare(&store).unwrap();
+    let mut qemu = machine::command(Firmware::Uefi, &image, &store)
+        .unwrap()
+        // The processor does not start. QEMU only answers the questions.
+        .args(["-S", "-display", "none", "-monitor", "stdio"])
+        .args(["-serial", "null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut questions = qemu.stdin.take().unwrap();
+    questions
+        .write_all(b"info qtree\ninfo block\ninfo cpus\ninfo memory_size_summary\nquit\n")
+        .unwrap();
+    let output = qemu.wait_with_output().unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    let answers = String::from_utf8_lossy(&output.stdout);
+
+    for device in [
+        "dev: q35-pcihost",
+        "dev: virtio-blk-pci",
+        "dev: virtio-keyboard-pci",
+        "dev: VGA",
+        "dev: isa-serial",
+        "base memory: 268435456",
+    ] {
+        assert!(answers.contains(device), "no {device:?} in:\n{answers}");
+    }
+    assert_eq!(answers.matches("dev: virtio-blk-pci").count(), 1);
+    assert_eq!(answers.matches("thread_id=").count(), 1);
+    // A mode that ignores a flush has more words in this line.
+    let (_, store) = answers.split_once("disk.img (raw)").unwrap();
+    let mode = store.lines().find(|line| line.contains("Cache mode"));
+    assert_eq!(mode.unwrap().trim(), "Cache mode:       writeback");
 }
 
 #[test]

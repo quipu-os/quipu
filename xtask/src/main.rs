@@ -8,11 +8,14 @@ use std::env;
 use std::fs;
 use std::process::{Command, ExitCode};
 
-use xtask::{Result, deps, repository};
+use xtask::machine::Firmware;
+use xtask::{Result, deps, repository, run};
 
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
+  run [--bios]   build the start image and start it in QEMU, with UEFI or with
+                 BIOS. The disk is the file disk.img.
   test [NAME]    start the system in QEMU and check it, or only the tests with
                  NAME in their name
   deps           check that each external crate has a reason in
@@ -22,6 +25,8 @@ fn main() -> ExitCode {
     let words: Vec<String> = env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let result = match words.as_slice() {
+        ["run"] => run::run(Firmware::Uefi),
+        ["run", "--bios"] => run::run(Firmware::Bios),
         ["test"] => test(None),
         ["test", name] => test(Some(name)),
         ["deps"] => check_deps(),

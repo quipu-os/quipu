@@ -2,10 +2,13 @@
 
 //! The virtual machine in which Quipu runs.
 
+use std::env;
 use std::path::Path;
 use std::process::Command;
 
-use crate::Result;
+use crate::{Result, output};
+
+const QEMU: &str = "qemu-system-x86_64";
 
 /// The program that starts the bootloader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +33,7 @@ const UEFI_FILES: [&str; 3] = [
 ///
 /// Returns an error when this computer has no UEFI firmware for QEMU.
 pub fn command(firmware: Firmware, image: &Path, disk: &Path) -> Result<Command> {
-    let mut qemu = Command::new("qemu-system-x86_64");
+    let mut qemu = Command::new(QEMU);
     qemu.args(["-machine", "q35", "-smp", "1", "-m", "256M"]);
     // KVM is much faster. Without it, QEMU calculates each instruction.
     qemu.args(["-accel", "kvm", "-accel", "tcg", "-cpu", "max"]);
@@ -49,8 +52,28 @@ pub fn command(firmware: Firmware, image: &Path, disk: &Path) -> Result<Command>
     // the one with the store. The firmware cannot change the image.
     qemu.args(["-drive", &drive("start", image, "snapshot=on")?]);
     qemu.args(["-device", "ide-hd,drive=start,bootindex=0"]);
-    let _ = disk;
+    // With `writeback`, a flush of Quipu goes to the disk of the computer. The
+    // mode `unsafe` ignores it, and a power failure would then lose a save.
+    qemu.args(["-drive", &drive("store", disk, "cache=writeback")?]);
+    qemu.args(["-device", "virtio-blk-pci,drive=store"]);
+    qemu.args(["-device", "virtio-keyboard-pci"]);
     Ok(qemu)
+}
+
+/// Returns the type of window that QEMU can open here, or "none".
+///
+/// # Errors
+///
+/// Returns an error when this computer has no QEMU.
+pub fn display() -> Result<&'static str> {
+    let types = output(Command::new(QEMU).args(["-display", "help"]))?;
+    let desktop = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()));
+    let window = ["gtk", "sdl"]
+        .into_iter()
+        .find(|window| types.lines().any(|line| line == *window));
+    Ok(window.filter(|_| desktop).unwrap_or("none"))
 }
 
 fn drive(name: &str, file: &Path, options: &str) -> Result<String> {

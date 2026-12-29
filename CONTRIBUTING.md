@@ -16,8 +16,11 @@ that your work is not lost.
    ```sh
    cargo fmt --all --check
    cargo clippy --workspace --all-targets --locked -- -D warnings
+   cargo clippy --package kernel --target x86_64-unknown-none --locked -- -D warnings
+   cargo clippy --package kernel --target x86_64-unknown-none --features tests --locked -- -D warnings
    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
    cargo test --workspace --locked
+   cargo xtask test
    cargo xtask deps
    ```
 
