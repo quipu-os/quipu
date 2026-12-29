@@ -33,6 +33,8 @@ cargo test --workspace
 
 ## Documents
 
+- [Specification of milestone 1](docs/specs/milestone-1.md): what the first
+  version does, and how its parts work
 - [Glossary](GLOSSARY.md): the words of this project
 - [Coding conventions](docs/coding-conventions.md)
 - [External code](docs/dependencies.md): each external crate, and why we use it
