@@ -316,6 +316,11 @@ fn tree_has_few_empty_places() {
     }
     let used = used_part(&store);
     assert!(used > 85, "{used} percent");
+    // The record of the run does not change any more, so its node stays.
+    let blocks = written(&mut store, |store| {
+        new_file(store, run, "b", b"");
+    });
+    assert!(blocks <= 7, "{blocks} blocks");
 }
 
 /// How much of the nodes has records, in percent.
@@ -341,7 +346,7 @@ fn tree_with_random_names_has_no_nodes_that_are_almost_empty() {
         store.open_object(run, file, Time(1)).unwrap();
     }
     let used = used_part(&store);
-    assert!(used > 65, "{used} percent");
+    assert!(used > 72, "{used} percent");
 }
 
 #[test]
