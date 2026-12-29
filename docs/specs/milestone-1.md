@@ -465,17 +465,26 @@ item is one of these:
 - the removal of an object
 
 Each item for an object that exists has the version that the program started
-from.
+from. One change has only one item for each object. The store checks all items
+together, so one change can give two files each other's name.
 
 | Error of save | Meaning |
 | ------------- | ------- |
 | No access | The run cannot change this object |
 | Changed later | A different run changed the object after the version in the item. The program must read it again. |
+| Same object | Two items of the change have the same object |
 | Name is taken | An object in this folder has this name |
 | Bad name | See [Names and limits](#names-and-limits) |
+| No object | The object does not exist, or it is removed |
+| No folder | The folder does not exist, or it is not a folder |
+| Folder is not empty | Only an empty folder can be removed |
+| Folder in itself | A folder cannot go into a folder that is in it |
+| Not text | The value of a setting is not a text |
+| Wrong kind | A folder has no contents, and a setting has a fixed name |
+| No items | A change has one item or more |
 | Too large | The file or the change is larger than the limit |
 | Disk is full | There is no free block |
-| Read only | The store is damaged, or its format is newer |
+| Read only | The store is damaged, or the disk had an error |
 
 #### Programs of this milestone
 
@@ -511,7 +520,11 @@ from.
 
 - The name is a part of the version. Thus a file keeps its history when it gets
   a new name.
-- A removed object keeps its history. "Removed" is a version too.
+- A removed object keeps its history. "Removed" is a version too. It has the
+  last name and folder of the object, and no contents.
+- When a program makes a setting that was removed before, it is the same object.
+  Thus one key always has one history. A new file with the name of a removed
+  file is a new object.
 - Runs, changes and objects have numbers that only increase. They start at 1. In
   one object, the first version has the number 1.
 - The run keeps: program, length and checksum of the program file, command, who
@@ -528,14 +541,15 @@ from.
   completed the flush.
 - **Reads come before the change.** The reads of a run go to the disk with its
   next save, or with the end of the run. Thus the record never has a change
-  without the reads before it.
+  without the reads before it. A save of a different run can write them earlier.
 
 #### Names and limits
 
 | Subject | Limit |
 | ------- | ----- |
 | Name | 1 to 255 bytes in UTF-8, without `/`, `*`, `"` and control characters. `.` and `..` are not names. Large and small letters are different. |
-| Setting | Its key is `program/name`, and its value is text up to 1,024 bytes |
+| Setting | Its key is `program/name`, up to 255 bytes. Its value is UTF-8 without a zero byte, up to 1,024 bytes. |
+| Name of a program | Small letters `a` to `z` and digits. The first one is a letter. |
 | File | 16 MiB |
 | One change of a program | 1,024 items and 16 MiB of contents. The undo of a run does not have this limit. |
 | Command | 1,000 bytes |
@@ -548,16 +562,26 @@ other files are one piece for undo.
 
 - Each read from the disk checks the checksum of the block. A full check of the
   disk does not occur at the start.
-- When the contents of one file are damaged, only this file gives an error.
+- When the contents of one file are damaged, only this file gives an error. The
+  file can still get new contents.
+- A block that the disk cannot read is a damaged block.
 - When the store finds a damaged block in the record, it shows an error and
   writes nothing more until the next start. Files that it can still read are
   available. The next start finds the damage again when it reads the same block.
   A save cannot make the damage larger, because it never writes over a block
   that is in use, and it must read each part of the record that it changes.
+- When the disk cannot read both copies of the header at one place, the newest
+  save can be there. The store then opens the save at the other place, and writes
+  nothing until the next start.
 - When no header is correct, the store is not available. The shell starts, shows
   the error, and `help` works.
+- After an error of a write or a flush, the store writes nothing more until the
+  next start, because it does not know which data arrived.
 - The store makes a new store only when the first 258 blocks of the disk contain
-  only zeros. Thus it never writes over other data.
+  only zeros. Thus it never writes over other data. A part of the header of the
+  new store is also permitted there, because the power can fail while the store
+  is new. When this failure leaves random data in the header, the store refuses
+  the disk. The disk then has no user data, and the user can make a new one.
 - When the disk has a newer format, the store does not open it.
 - When the store does not write, or when the disk is full, `show` and `history`
   continue to work. The read by `show` is then not in the record. This is safe,
@@ -583,6 +607,12 @@ changes then says this.
 
 When the power stops before the header is complete, the last header is still
 correct, and the store opens the last save. Nothing needs a repair.
+
+At the start, the store does a flush after it reads the headers. The store can
+start again without a power failure, and then the last save can still be in the
+memory of the disk. The next save writes over blocks that only earlier saves use,
+so the last save must be safe first. When this flush gives an error, the store
+writes nothing until the next start.
 
 #### Header
 
@@ -638,6 +668,10 @@ the pointers to these are in index blocks, and the pointers to the index blocks
 are in the header. A changed counter block goes to a new place, like all other
 blocks.
 
+An index block has 16 bytes for each counter block: the pointer (12), and how
+many blocks in this part of the disk are free (4). When the pointer is empty,
+all counters of this part are 0.
+
 A block that becomes free in a save can be used only after this save is
 complete.
 
@@ -656,8 +690,9 @@ each node above it.
 | 8 | 8 | 0 |
 | 16 | | Items: size of the key (2), size of the value (2), key, value |
 
-The value of an item in a node with pointers is a pointer. A key with its value
-has 1,356 bytes or less, so three items always fit in a node.
+The value of an item in a node with pointers is a pointer, and its key is the
+first key of the node that the pointer goes to. A key with its value has 1,356
+bytes or less, so three items always fit in a node. Only the root can be empty.
 
 | Key | Value | Use |
 | --- | ----- | --- |
@@ -671,13 +706,17 @@ has 1,356 bytes or less, so three items always fit in a node.
 | `D`, run (8), object (8), version (4) | Time (8) | What this run read |
 
 - An old version with the number 0 means "the object did not exist".
+- The first item of a change, the first part of a record `A` and the first line
+  of a text have the number 0.
+- A removed file or folder has no record `N`. A removed setting keeps it, so the
+  store finds the object when a program makes the setting again.
 - "Answers" shows which parts have this undo as their author because of an
   answer: bit 0 the name, bit 1 the full contents, bit 2 the lines in the
   records with the key `A`. See [Text of an undone run](#text-of-an-undone-run).
 - Times are milliseconds since 1 January 1970, UTC.
 - Three folders are always there and have fixed object numbers: the home folder
   (1), the settings (2) and a folder for later private folders of the programs
-  (3).
+  (3). They have no version and no name. The first new object gets the number 4.
 
 | Version | Size | Contents |
 | ------- | ---- | -------- |
@@ -709,10 +748,13 @@ has 1,356 bytes or less, so three items always fit in a node.
 - Larger contents are in blocks of 4 KiB. The rest of the last block contains
   zeros. When there are more than 32 blocks, pointer blocks with 341 pointers go
   between.
-- Two versions of an object share each block that is equal, also when it is at a
-  different place in the file. The store finds candidates with the checksum and
-  then compares the bytes, because two different blocks can have the same
-  checksum.
+- A new version shares each equal block with the version directly before it, also
+  when the block is at a different place in the file. The store finds candidates
+  with the checksum and then compares the bytes, because two different blocks can
+  have the same checksum. It compares 8 candidates or fewer for each new block, so
+  that a program cannot make a save slow with equal checksums.
+- One version uses each block only one time, also when two parts of the file are
+  equal. Thus the size of a file gives the number of its blocks.
 
 New words in the middle of a text move all later text, so the later blocks are
 not equal. In a test with a text of 20 to 73 KiB and 1,000 saves, the versions
