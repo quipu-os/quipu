@@ -14,6 +14,10 @@ name = "kernel-logic"
 version = "0.1.0"
 
 [[package]]
+name = "messages"
+version = "0.1.0"
+
+[[package]]
 name = "quipu-store"
 version = "0.1.0"
 
