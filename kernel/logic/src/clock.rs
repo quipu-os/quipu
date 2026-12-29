@@ -158,7 +158,6 @@ impl Rate {
 }
 
 #[cfg(test)]
-#[expect(clippy::string_slice, reason = "a test stops at a wrong text")]
 mod tests {
     extern crate alloc;
 
@@ -227,6 +226,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::string_slice, reason = "a test stops at a wrong text")]
     fn clock_with_12_hours_gives_the_hour_of_the_day() {
         let hour = |hour| {
             let format = 0;

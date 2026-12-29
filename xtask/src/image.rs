@@ -2,13 +2,12 @@
 
 //! The start image: the file with the bootloader and the kernel.
 
-use std::env;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{Result, limine, output, repository};
+use crate::{Result, cargo, limine, output, repository};
 
 const IMAGE_SIZE: u64 = 48 << 20;
 const PARTITION_START: &str = "1M";
@@ -94,11 +93,9 @@ randomise_memory: {old_data}
 }
 
 fn build_kernel(test: bool) -> Result<PathBuf> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target = repository().join("target");
     output(
-        Command::new(cargo)
-            .current_dir(repository())
+        cargo()
             .args([
                 "build",
                 "--quiet",

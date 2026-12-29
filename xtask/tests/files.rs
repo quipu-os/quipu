@@ -7,8 +7,9 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use xtask::{disk, limine};
+use xtask::{Error, disk, limine};
 
 const GIB: u64 = 1 << 30;
 
@@ -25,10 +26,41 @@ fn archive_of_limine_with_a_wrong_checksum_is_refused() {
     let folder = folder("wrong-checksum");
     fs::write(folder.join("limine-12.12.0.tar.xz"), "a different file").unwrap();
 
-    let error = limine::files(&folder).unwrap_err().to_string();
+    let result = limine::files(&folder);
 
-    assert!(error.contains("checksum"), "{error}");
+    assert!(matches!(result, Err(Error::WrongChecksum(_))), "{result:?}");
     assert!(!folder.join("files").exists());
+}
+
+#[test]
+fn task_uses_the_repository_that_cargo_gives() {
+    let repository = folder("moved");
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::write(repository.join("docs/dependencies.md"), "").unwrap();
+    let source = "source = \"registry\"";
+    let lock = format!("[[package]]\nname = \"only-here\"\nversion = \"1.0.0\"\n{source}\n");
+    fs::write(repository.join("Cargo.lock"), lock).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("deps")
+        .env("CARGO_MANIFEST_DIR", repository.join("xtask"))
+        .output()
+        .unwrap();
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("only-here"), "{error}");
+}
+
+#[test]
+fn name_that_selects_no_test_is_an_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["test", "no-such-test"])
+        .output()
+        .unwrap();
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(error.contains("no-such-test"), "{error}");
 }
 
 #[test]

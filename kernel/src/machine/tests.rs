@@ -3,7 +3,7 @@
 //! The tests of the test kernel. They check rules that a user cannot see from
 //! outside. `xtask/tests/system.rs` starts them and reads their results.
 
-use core::arch::asm;
+use core::arch::{asm, naked_asm};
 use core::hint::black_box;
 
 use kernel_logic::clock::SECOND;
@@ -22,6 +22,7 @@ enum Test {
     Map,
     NewPages,
     Panic,
+    Registers,
     RunData,
     Time,
     Timer,
@@ -41,6 +42,7 @@ impl Test {
             "map" => Self::Map,
             "new-pages" => Self::NewPages,
             "panic" => Self::Panic,
+            "registers" => Self::Registers,
             "run-data" => Self::RunData,
             "time" => Self::Time,
             "timer" => Self::Timer,
@@ -51,7 +53,8 @@ impl Test {
     }
 }
 
-static CONSTANT: u64 = 1;
+/// A constant with addresses, which the linker puts into its own section.
+static CONSTANT: [&str; 2] = ["a", "b"];
 static mut DATA: [u8; 16] = [0xc3; 16]; // The instruction `ret`
 
 /// Does one test and stops. A test without a kernel error writes "TEST PASSED".
@@ -70,6 +73,12 @@ pub(super) fn run(memory: Memory, timer: &Timer) -> ! {
         Test::Map => check_map(&memory),
         Test::NewPages => check_new_pages(memory),
         Test::Panic => panic!("the test asked for a panic"),
+        Test::Registers => {
+            timer.set(SECOND / 1000);
+            if keeps_registers() == 0 {
+                stop_with_error(format_args!("the interrupt changed a register"));
+            }
+        }
         Test::RunData => {
             // SAFETY: The data is the instruction `ret`. If the processor runs
             // it, the test continues and then fails.
@@ -122,6 +131,79 @@ fn check_timer(timer: &Timer) {
             stop_with_error(format_args!("the timer is wrong"));
         }
     }
+}
+
+/// Gives each register its own number, waits for an interrupt, and compares the
+/// numbers. Returns 0 when one of them is different.
+#[unsafe(naked)]
+extern "C" fn keeps_registers() -> u64 {
+    naked_asm!(
+        "push rbx",
+        "push rbp",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov eax, 1",
+        "mov ebx, 2",
+        "mov ecx, 3",
+        "mov edx, 4",
+        "mov esi, 5",
+        "mov edi, 6",
+        "mov ebp, 7",
+        "mov r8d, 8",
+        "mov r9d, 9",
+        "mov r10d, 10",
+        "mov r11d, 11",
+        "mov r12d, 12",
+        "mov r13d, 13",
+        "mov r14d, 14",
+        "mov r15d, 15",
+        "sti",
+        "hlt",
+        "cli",
+        "cmp rax, 1",
+        "jne 2f",
+        "cmp rbx, 2",
+        "jne 2f",
+        "cmp rcx, 3",
+        "jne 2f",
+        "cmp rdx, 4",
+        "jne 2f",
+        "cmp rsi, 5",
+        "jne 2f",
+        "cmp rdi, 6",
+        "jne 2f",
+        "cmp rbp, 7",
+        "jne 2f",
+        "cmp r8, 8",
+        "jne 2f",
+        "cmp r9, 9",
+        "jne 2f",
+        "cmp r10, 10",
+        "jne 2f",
+        "cmp r11, 11",
+        "jne 2f",
+        "cmp r12, 12",
+        "jne 2f",
+        "cmp r13, 13",
+        "jne 2f",
+        "cmp r14, 14",
+        "jne 2f",
+        "cmp r15, 15",
+        "jne 2f",
+        "jmp 3f",
+        "2:",
+        "xor eax, eax",
+        "3:",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rbp",
+        "pop rbx",
+        "ret",
+    )
 }
 
 /// Calls itself until the stack is full.

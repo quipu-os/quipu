@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Result, output};
+use crate::{Error, Result, output};
 
 /// The release of Limine that the start image contains.
 pub const VERSION: &str = "12.12.0";
@@ -58,11 +58,7 @@ fn check(archive: &Path) -> Result<()> {
     if sum.split_whitespace().next() == Some(SHA256) {
         return Ok(());
     }
-    Err(format!(
-        "the checksum of {} is wrong. Remove this file to download it again.",
-        archive.display()
-    )
-    .into())
+    Err(Error::WrongChecksum(archive.to_path_buf()))
 }
 
 fn download(archive: &Path) -> Result<()> {

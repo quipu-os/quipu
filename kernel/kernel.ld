@@ -22,6 +22,8 @@ SECTIONS {
     constants_start = .;
     .rodata : { *(.rodata .rodata.*) } :constants
     .got : { *(.got .got.*) } :constants
+    /* Constants that contain addresses. */
+    .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) } :constants
     . = ALIGN(4096);
     constants_end = .;
 

@@ -122,6 +122,11 @@ struct MemoryList {
     entries: *const *const MemoryEntry,
 }
 
+/// The kind of a `MemoryEntry` that no program uses.
+const USABLE: u64 = 0;
+/// The kind of a `MemoryEntry` that Limine used for itself and its answers.
+const RECLAIMABLE: u64 = 5;
+
 #[repr(C)]
 struct MemoryEntry {
     start: u64,
@@ -275,8 +280,8 @@ pub(super) unsafe fn memory<'start>()
         // SAFETY: The address points to a correct entry.
         let entry = unsafe { entry.read() };
         let free_later = match entry.kind {
-            0 => false,
-            5 => true,
+            USABLE => false,
+            RECLAIMABLE => true,
             _ => return None,
         };
         let end = entry.start.saturating_add(entry.length);

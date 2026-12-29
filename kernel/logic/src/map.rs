@@ -10,13 +10,13 @@ use crate::pages::{PAGE_SIZE, Page};
 /// What the kernel can do with a page. No value permits write and run at the
 /// same time, so a map with such a page is not possible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
+pub enum Permission {
     /// Only read.
     Read,
     /// Read and write.
     ReadWrite,
     /// Read, and run as code.
-    ReadRun,
+    ReadExecute,
 }
 
 /// A page cannot get into the map.
@@ -86,7 +86,7 @@ impl PageMap {
         tables: &mut impl Tables,
         address: u64,
         page: Page,
-        access: Access,
+        permission: Permission,
     ) -> Result<(), MapError> {
         if !address.is_multiple_of(PAGE_SIZE) || !is_supported(address) {
             return Err(MapError::BadAddress);
@@ -96,7 +96,7 @@ impl PageMap {
             let entry = tables.read(table, index(address, level));
             table = if entry & PRESENT == 0 {
                 let new = tables.new_table().ok_or(MapError::NoMemory)?;
-                // The processor uses the strictest access of all levels. Thus
+                // The processor uses the strictest permission of all levels. Thus
                 // only the last level limits it.
                 let entry = new.address() | PRESENT | WRITE;
                 tables.write(table, index(address, level), entry);
@@ -109,12 +109,12 @@ impl PageMap {
         if tables.read(table, place) & PRESENT != 0 {
             return Err(MapError::InUse);
         }
-        let access = match access {
-            Access::Read => NO_RUN,
-            Access::ReadWrite => WRITE | NO_RUN,
-            Access::ReadRun => 0,
+        let permission = match permission {
+            Permission::Read => NO_RUN,
+            Permission::ReadWrite => WRITE | NO_RUN,
+            Permission::ReadExecute => 0,
         };
-        tables.write(table, place, page.address() | PRESENT | access);
+        tables.write(table, place, page.address() | PRESENT | permission);
         Ok(())
     }
 }
@@ -140,7 +140,7 @@ mod tests {
 
     use alloc::vec::Vec;
 
-    use super::{Access, MapError, PageMap, Tables};
+    use super::{MapError, PageMap, Permission, Tables};
     use crate::pages::Page;
 
     /// Simulated memory. The table with the number `n` is at `n * 4096`.
@@ -204,16 +204,16 @@ mod tests {
     const DIRECT: u64 = 0xffff_8000_0000_0000;
 
     #[test]
-    fn processor_finds_each_page_with_its_access() {
+    fn processor_finds_each_page_with_its_permission() {
         let mut memory = Memory::new(100);
         let mut map = PageMap::new(&mut memory).unwrap();
-        for (address, page, access) in [
-            (CODE, 0x10_0000, Access::ReadRun),
-            (CODE + 0x1000, 0x20_0000, Access::Read),
-            (CODE + 0x20_0000, 0x30_0000, Access::ReadWrite),
-            (DIRECT, 0x10_0000, Access::Read),
+        for (address, page, permission) in [
+            (CODE, 0x10_0000, Permission::ReadExecute),
+            (CODE + 0x1000, 0x20_0000, Permission::Read),
+            (CODE + 0x20_0000, 0x30_0000, Permission::ReadWrite),
+            (DIRECT, 0x10_0000, Permission::Read),
         ] {
-            map.add(&mut memory, address, Page::with(page), access)
+            map.add(&mut memory, address, Page::with(page), permission)
                 .unwrap();
         }
 
@@ -230,10 +230,15 @@ mod tests {
     fn address_that_has_a_page_does_not_change() {
         let mut memory = Memory::new(100);
         let mut map = PageMap::new(&mut memory).unwrap();
-        map.add(&mut memory, CODE, Page::with(0x1000), Access::ReadRun)
-            .unwrap();
+        map.add(
+            &mut memory,
+            CODE,
+            Page::with(0x1000),
+            Permission::ReadExecute,
+        )
+        .unwrap();
 
-        let result = map.add(&mut memory, CODE, Page::with(0x2000), Access::ReadWrite);
+        let result = map.add(&mut memory, CODE, Page::with(0x2000), Permission::ReadWrite);
 
         assert_eq!(result, Err(MapError::InUse));
         assert_eq!(memory.processor(&map, CODE), Some((0x1000, false, true)));
@@ -244,12 +249,12 @@ mod tests {
         let mut memory = Memory::new(100);
         let mut map = PageMap::new(&mut memory).unwrap();
         for address in [CODE + 1, 0x0000_8000_0000_0000, 0xffff_7fff_ffff_f000] {
-            let result = map.add(&mut memory, address, Page::with(0x1000), Access::Read);
+            let result = map.add(&mut memory, address, Page::with(0x1000), Permission::Read);
             assert_eq!(result, Err(MapError::BadAddress), "{address:#x}");
         }
         // The two addresses next to the space that the processor refuses.
         for address in [0x0000_7fff_ffff_f000, DIRECT] {
-            let result = map.add(&mut memory, address, Page::with(0x1000), Access::Read);
+            let result = map.add(&mut memory, address, Page::with(0x1000), Permission::Read);
             assert_eq!(result, Ok(()), "{address:#x}");
         }
     }
@@ -259,7 +264,7 @@ mod tests {
         let mut memory = Memory::new(3);
         let mut map = PageMap::new(&mut memory).unwrap();
 
-        let result = map.add(&mut memory, CODE, Page::with(0x1000), Access::Read);
+        let result = map.add(&mut memory, CODE, Page::with(0x1000), Permission::Read);
 
         assert_eq!(result, Err(MapError::NoMemory));
         assert_eq!(memory.processor(&map, CODE), None);

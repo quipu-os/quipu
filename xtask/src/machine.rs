@@ -52,9 +52,12 @@ pub fn command(firmware: Firmware, image: &Path, disk: &Path) -> Result<Command>
         ]);
     }
     // The start image is not a virtio disk, so that the only virtio disk is
-    // the one with the store. The firmware cannot change the image.
+    // the one with the store. Its controller comes before the store, because
+    // UEFI writes its settings to the first file system that it finds. With
+    // `snapshot`, this does not change the image.
     qemu.args(["-drive", &drive("start", image, "snapshot=on")?]);
-    qemu.args(["-device", "ide-hd,drive=start,bootindex=0"]);
+    qemu.args(["-device", "ich9-ahci,id=start-disk"]);
+    qemu.args(["-device", "ide-hd,bus=start-disk.0,drive=start,bootindex=0"]);
     // With `writeback`, a flush of Quipu goes to the disk of the computer. The
     // mode `unsafe` ignores it, and a power failure would then lose a save.
     qemu.args(["-drive", &drive("store", disk, "cache=writeback")?]);

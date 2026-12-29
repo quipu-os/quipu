@@ -6,10 +6,10 @@
 
 use std::env;
 use std::fs;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use xtask::machine::Firmware;
-use xtask::{Result, deps, repository, run};
+use xtask::{Result, cargo, deps, output, repository, run};
 
 const USAGE: &str = "usage: cargo xtask <task>
 
@@ -42,14 +42,21 @@ fn main() -> ExitCode {
 }
 
 fn test(name: Option<&str>) -> Result<()> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let status = Command::new(cargo)
-        .current_dir(repository())
-        .args(["test", "--locked", "--package", "xtask", "--test", "system"])
-        .args(["--", "--ignored"])
-        .args(name)
-        .status()?;
-    if status.success() {
+    let tests = || {
+        let mut tests = cargo();
+        tests
+            .args(["test", "--locked", "--package", "xtask", "--test", "system"])
+            .args(["--", "--ignored"])
+            .args(name);
+        tests
+    };
+    // Without this check, a wrong name would look like a good result.
+    if let Some(name) = name
+        && !output(tests().arg("--list"))?.contains(": test")
+    {
+        return Err(format!("no test has {name:?} in its name").into());
+    }
+    if tests().status()?.success() {
         Ok(())
     } else {
         Err("a test of the system failed".into())

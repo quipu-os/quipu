@@ -10,13 +10,59 @@ pub mod limine;
 pub mod machine;
 pub mod run;
 
-use core::error::Error;
-use std::env;
+use core::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::{env, io};
 
-/// The result of a task. The error says what the developer must correct.
-pub type Result<T> = core::result::Result<T, Box<dyn Error + Send + Sync>>;
+/// The result of a task.
+pub type Result<T> = core::result::Result<T, Error>;
+
+/// A task cannot do its work. The text says what the developer must correct.
+#[derive(Debug)]
+pub enum Error {
+    /// The file from the internet is not the expected one. Without it, the task
+    /// downloads the file again.
+    WrongChecksum(PathBuf),
+    /// Linux refused to read or write a file.
+    File(io::Error),
+    /// A program, a file or a rule of the repository is missing or wrong.
+    Other(String),
+}
+
+impl core::error::Error for Error {}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::WrongChecksum(file) => write!(
+                formatter,
+                "the checksum of {} is wrong. Remove this file to download it again.",
+                file.display()
+            ),
+            Self::File(error) => error.fmt(formatter),
+            Self::Other(text) => formatter.write_str(text),
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+impl From<String> for Error {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(text: &str) -> Self {
+        Self::Other(text.to_owned())
+    }
+}
 
 /// Returns the folder of the repository.
 ///
@@ -30,8 +76,20 @@ pub fn repository() -> PathBuf {
     xtask.parent().unwrap_or(xtask).to_path_buf()
 }
 
+/// Returns the command for the cargo that started this task.
+#[must_use]
+pub fn cargo() -> Command {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo.current_dir(repository());
+    cargo
+}
+
 /// Runs a command to its end, and returns what it wrote.
-fn output(command: &mut Command) -> Result<String> {
+///
+/// # Errors
+///
+/// Returns an error when the command does not start, or when it fails.
+pub fn output(command: &mut Command) -> Result<String> {
     let name = command.get_program().to_string_lossy().into_owned();
     let output = command
         .stdin(Stdio::null())

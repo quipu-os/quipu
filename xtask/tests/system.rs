@@ -10,11 +10,11 @@
 )]
 
 use core::time::Duration;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Instant;
@@ -24,6 +24,15 @@ use xtask::{disk, image, repository, run};
 
 /// Without KVM, the firmware alone can need more than 10 s.
 const TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// Returns the folder for the files of this test.
+fn folder() -> PathBuf {
+    // The name of the thread is the name of the test.
+    let name = thread::current().name().unwrap().to_owned();
+    let folder = repository().join("target/system-tests").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
 
 /// One virtual machine that runs. It stops at the end of the test.
 struct System {
@@ -45,10 +54,7 @@ impl System {
     }
 
     fn start_image(firmware: Firmware, test: Option<&str>, options: &[&str]) -> Self {
-        // The name of the thread is the name of the test.
-        let name = thread::current().name().unwrap().to_owned();
-        let folder = repository().join("target/system-tests").join(name);
-        fs::create_dir_all(&folder).unwrap();
+        let folder = folder();
         let image = folder.join("start.img");
         image::build(&image, test).unwrap();
         let store = folder.join("disk.img");
@@ -91,7 +97,11 @@ impl System {
             if line.contains(text) {
                 return line;
             }
-            assert!(!line.contains("KERNEL ERROR"), "{}", self.log.join("\n"));
+            assert!(
+                !line.contains("KERNEL ERROR"),
+                "the kernel stopped before {text:?}:\n{}",
+                self.log.join("\n")
+            );
         }
     }
 
@@ -169,9 +179,30 @@ fn start_does_not_write_to_the_disk() {
 
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
+fn start_does_not_write_to_a_disk_with_a_file_system() {
+    // UEFI can store its settings in the first file system that it finds.
+    let store = folder().join("disk.img");
+    disk::prepare(&store).unwrap();
+    let mformat = Command::new("mformat")
+        .args(["-F", "-T", "2097152", "-h", "255", "-s", "63", "-i"])
+        .arg(&store)
+        .arg("::")
+        .status()
+        .unwrap();
+    assert!(mformat.success());
+    let change = |store| fs::metadata(store).unwrap().modified().unwrap();
+    let before = change(&store);
+
+    let mut system = System::start(Firmware::Uefi);
+    system.wait_for("the kernel is ready");
+
+    assert_eq!(change(&store), before);
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
 fn virtual_machine_has_the_devices_of_the_specification() {
-    let folder = repository().join("target/system-tests/devices");
-    fs::create_dir_all(&folder).unwrap();
+    let folder = folder();
     let image = folder.join("start.img");
     let store = folder.join("disk.img");
     fs::write(&image, [0; 512]).unwrap();
@@ -214,8 +245,7 @@ fn virtual_machine_has_the_devices_of_the_specification() {
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn qemu_stops_when_its_task_ends() {
-    let folder = repository().join("target/system-tests/task-ends");
-    fs::create_dir_all(&folder).unwrap();
+    let folder = folder();
     let image = folder.join("start.img");
     fs::write(&image, [0; 512]).unwrap();
     let store = folder.join("disk.img");
@@ -247,7 +277,7 @@ fn qemu_stops_when_its_task_ends() {
 
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
-#[should_panic(expected = "KERNEL ERROR")]
+#[should_panic(expected = "the kernel stopped before")]
 fn kernel_error_fails_a_test_that_waits_for_a_different_line() {
     let mut system = System::start_test("panic");
     system.wait_for("this line never comes");
@@ -341,6 +371,29 @@ fn time_of_the_kernel_is_as_fast_as_the_time_of_the_computer() {
     system.wait_for("2 seconds end");
     let time = start.elapsed().as_secs_f64();
     assert!((1.9..2.2).contains(&time), "{time} seconds");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn interrupt_does_not_change_a_register() {
+    System::start_test("registers").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn second_build_waits_for_the_first_one() {
+    let folder = folder();
+    let image = folder.join("start.img");
+    // The lock of this file is also visible to a different process.
+    let lock = File::create(repository().join("target/start-image.lock")).unwrap();
+    lock.lock().unwrap();
+    let (sender, result) = channel();
+    thread::spawn(move || sender.send(image::build(&image, None).is_ok()));
+
+    assert!(result.recv_timeout(Duration::from_secs(3)).is_err());
+    lock.unlock().unwrap();
+    assert!(result.recv_timeout(TIME_LIMIT).unwrap());
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

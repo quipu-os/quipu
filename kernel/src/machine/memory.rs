@@ -9,7 +9,7 @@
 
 use core::slice;
 
-use kernel_logic::map::{Access, MapError, PageMap, Tables};
+use kernel_logic::map::{MapError, PageMap, Permission, Tables};
 use kernel_logic::pages::{FreePages, PAGE_SIZE, Page};
 
 use super::processor::{address, can_protect_data, pointer, use_map};
@@ -86,33 +86,37 @@ impl Memory {
         for part in parts.clone() {
             let start = offset.wrapping_add(part.range.start);
             let end = offset.wrapping_add(part.range.end);
-            pages.map(&mut map, start, end, offset, Access::ReadWrite)?;
+            pages.map(&mut map, start, end, offset, Permission::ReadWrite)?;
         }
         let kernel = limine::kernel_offset()?;
-        for (start, end, access) in [
-            (&raw const code_start, &raw const code_end, Access::ReadRun),
+        for (start, end, permission) in [
+            (
+                &raw const code_start,
+                &raw const code_end,
+                Permission::ReadExecute,
+            ),
             (
                 &raw const constants_start,
                 &raw const constants_end,
-                Access::Read,
+                Permission::Read,
             ),
             (
                 &raw const data_start,
                 &raw const data_end,
-                Access::ReadWrite,
+                Permission::ReadWrite,
             ),
             (
                 &raw const stack_start,
                 &raw const stack_end,
-                Access::ReadWrite,
+                Permission::ReadWrite,
             ),
             (
                 &raw const error_stack_start,
                 &raw const error_stack_end,
-                Access::ReadWrite,
+                Permission::ReadWrite,
             ),
         ] {
-            pages.map(&mut map, address(start), address(end), kernel, access)?;
+            pages.map(&mut map, address(start), address(end), kernel, permission)?;
         }
         // SAFETY: The map has all parts of the kernel file at the same place as
         // before, and all other memory that the kernel uses at `offset`.
@@ -165,12 +169,12 @@ impl DirectPages {
         start: u64,
         end: u64,
         offset: u64,
-        access: Access,
+        permission: Permission,
     ) -> Result<(), MapError> {
         let mut address = start;
         while address < end {
             let page = Page::with(address.wrapping_sub(offset));
-            map.add(self, address, page, access)?;
+            map.add(self, address, page, permission)?;
             address = address.wrapping_add(PAGE_SIZE);
         }
         Ok(())
