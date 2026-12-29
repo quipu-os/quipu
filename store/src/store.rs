@@ -112,15 +112,19 @@ impl ActiveRun {
 impl<D: Disk> Store<D> {
     /// Opens the store on a disk. An empty disk gets a new store.
     ///
-    /// It reads only the header. When the store exists, it writes nothing.
+    /// It reads only the header. When the store exists, it writes nothing. The store
+    /// is [read only](Store::is_read_only) from the start when the disk cannot read
+    /// both copies of the header at one place, or cannot make the last save safe.
     ///
     /// # Errors
     ///
     /// - [`Error::NoStore`] when no header is correct, and the first 258 blocks
     ///   have data. The store never writes over other data.
-    /// - [`Error::UnknownFormat`] when a different version made the store.
+    /// - [`Error::UnknownFormat`] when the store has a different format.
     /// - [`Error::DiskSize`] when the size of the disk is not permitted, or when
     ///   the disk is smaller than the store.
+    /// - [`Error::ReadFailed`] when no header is correct, and the disk cannot read
+    ///   the first 258 blocks.
     /// - [`Error::WriteFailed`] when the disk cannot write a new store.
     pub fn open(disk: D) -> Result<Self> {
         Self::open_with(disk, Sizes::default())
@@ -362,6 +366,7 @@ impl<D: Disk> Store<D> {
     ///   permitted.
     /// - [`Error::NoObject`], [`Error::ChangedLater`] and [`Error::WrongKind`] when
     ///   an item does not fit its object.
+    /// - [`Error::SameObject`] when two items have the same object.
     /// - [`Error::NameTaken`], [`Error::NoFolder`], [`Error::FolderNotEmpty`] and
     ///   [`Error::FolderInItself`] when the result does not fit together.
     /// - [`Error::DiskFull`] when there is no space for the change.

@@ -3,12 +3,13 @@
 //! Files, folders and settings, and their versions.
 
 use crate::support::disk::MemoryDisk;
+use crate::support::random::Random;
 use crate::support::{
     HOME, SETTINGS, bytes, contents, new_file, new_folder, new_store, open_again, save, start,
 };
 use crate::tool::check::{check, header};
 use crate::tool::{checksum, u64_at};
-use quipu_store::{Error, Item, Kind, ObjectNumber, Store, Time, VersionNumber};
+use quipu_store::{Error, Item, Kind, ObjectNumber, Sizes, Store, Time, VersionNumber};
 
 /// Sizes on each side of a limit: in the version, one block, 32 pointers in the
 /// version, and one or more pointer blocks.
@@ -293,7 +294,7 @@ fn small_change_writes_few_blocks() {
     assert!(first > 20, "{first} blocks");
     // For each kind of record, the leaf, and also the nodes above. Then the
     // counters.
-    assert!(second <= 9, "{second} blocks");
+    assert!(second <= 8, "{second} blocks");
 }
 
 /// Most new records come after all others of their kind. The tree must not leave
@@ -313,14 +314,34 @@ fn tree_has_few_empty_places() {
         };
         save(&mut store, run, item).unwrap();
     }
+    let used = used_part(&store);
+    assert!(used > 85, "{used} percent");
+}
+
+/// How much of the nodes has records, in percent.
+fn used_part(store: &Store<MemoryDisk>) -> usize {
     let image = check(store.disk());
     let sizes = image
         .records
         .iter()
         .map(|(key, value)| 4 + key.len() + value.len());
-    let used = sizes.sum::<usize>() * 100 / (image.nodes.len() * 4096);
-    println!("{used} percent of the tree is used");
-    assert!(used > 75, "{used} percent");
+    sizes.sum::<usize>() * 100 / (image.nodes.len() * 4096)
+}
+
+/// The names of new files come in a random order, so the new records go between the
+/// others.
+#[test]
+fn tree_with_random_names_has_no_nodes_that_are_almost_empty() {
+    let mut store = Store::open(MemoryDisk::new(4096)).unwrap();
+    let mut random = Random(1);
+    for _ in 0..2000 {
+        let run = start(&mut store, "edit");
+        let name = format!("{:x}{}", random.next(), "x".repeat(100));
+        let file = new_file(&mut store, run, &name, b"");
+        store.open_object(run, file, Time(1)).unwrap();
+    }
+    let used = used_part(&store);
+    assert!(used > 65, "{used} percent");
 }
 
 #[test]
@@ -388,6 +409,70 @@ fn equal_checksums_do_not_make_a_save_slow() {
     let reads = store.disk().reads - before;
     assert!(reads < 200 * 10, "{reads} blocks read");
     assert!(contents(&mut store, file, 2).unwrap() == new);
+    // The store still finds an equal block after some different ones.
+    let old: Vec<_> = (0..6).flat_map(block).collect();
+    let new: Vec<_> = (0..6).rev().flat_map(block).collect();
+    let file = new_file(&mut store, run, "b", &old);
+    let before = check(store.disk()).contents.len();
+    let (object, base, contents) = (file, VersionNumber(1), &new);
+    save(
+        &mut store,
+        run,
+        Item::Contents {
+            object,
+            base,
+            contents,
+        },
+    )
+    .unwrap();
+    assert_eq!(check(store.disk()).contents.len(), before);
+}
+
+/// The store checks that no folder is in itself. The way to the top is long here,
+/// and the store goes there only one time for all items of a change.
+#[test]
+fn change_in_a_deep_folder_is_not_slow() {
+    let sizes = Sizes {
+        node: 512,
+        ..Sizes::default()
+    };
+    let mut store = Store::open_with(MemoryDisk::new(1 << 16), sizes).unwrap();
+    let run = start(&mut store, "copy");
+    let name = "x".repeat(100);
+    let mut next = 4;
+    for _ in 0..14 {
+        let folders = (next..next + 1024).map(|number| {
+            let folder = if number == 4 {
+                HOME
+            } else {
+                ObjectNumber(number - 1)
+            };
+            Item::NewFolder {
+                folder,
+                name: &name,
+            }
+        });
+        store
+            .change(run, Time(1), &folders.collect::<Vec<_>>())
+            .unwrap();
+        next += 1024;
+    }
+    let mut store = open_again(store);
+    let run = start(&mut store, "copy");
+    let names: Vec<_> = (0..20).map(|number| format!("{number}")).collect();
+    let folder = ObjectNumber(next - 1);
+    let files = names.iter().map(|name| Item::NewFile {
+        folder,
+        name,
+        contents: b"",
+    });
+    let before = store.disk().reads;
+    store
+        .change(run, Time(1), &files.collect::<Vec<_>>())
+        .unwrap();
+    let reads = store.disk().reads - before;
+    // More nodes than the store keeps in memory, so a second way reads them again.
+    assert!((4096..3 * 4096).contains(&reads), "{reads} blocks read");
 }
 
 #[test]

@@ -228,6 +228,104 @@ fn contents_with_too_many_pointers_are_damaged() {
     }
 }
 
+/// Contents with a size of 4,096 bytes for each block.
+#[test]
+fn contents_with_pointers_that_do_not_fit_the_size_are_damaged() {
+    let size = |blocks: u64| (blocks * 4096).to_le_bytes();
+    // Levels, blocks of the size, and pointers in the version.
+    for (levels, blocks, pointers, expected) in [
+        (0, 1, 1, Ok(1)),
+        (0, 32, 32, Ok(1)),
+        (0, 2, 1, Err(Error::ContentsDamaged)),
+        (0, 1, 2, Err(Error::ContentsDamaged)),
+        (1, 1, 1, Err(Error::ContentsDamaged)),
+        (0, 40, 1, Err(Error::ContentsDamaged)),
+        (1, 4096, 13, Ok(1)),
+        // More than 16 MiB.
+        (1, 4097, 13, Err(Error::ContentsDamaged)),
+    ] {
+        let mut store = with_file(|disk| {
+            let mut pointer = disk.block(&[7; BLOCK]);
+            if levels == 1 {
+                pointer = disk.block(&[pointer; 341].concat());
+            }
+            let start = [[0, 1, b'a', levels].as_slice(), &size(blocks)].concat();
+            [start, [pointer].repeat(pointers).concat()].concat()
+        });
+        let version = store.current(FILE).unwrap().unwrap();
+        let result = store.read(&version, 0, &mut [0; 1]);
+        assert_eq!(result, expected, "{levels} {blocks} {pointers}");
+    }
+}
+
+#[test]
+fn pointer_block_that_ends_too_early_is_damaged() {
+    let mut store = with_file(|disk| {
+        let data = disk.block(&[7; BLOCK]);
+        let pointers = disk.block(&[data; 10].concat());
+        let size = u64::to_le_bytes(40 * 4096);
+        [[0, 1, b'a', 1].as_slice(), &size, &pointers].concat()
+    });
+    let version = store.current(FILE).unwrap().unwrap();
+    assert_eq!(store.read(&version, 9 * 4096, &mut [0; 4096]), Ok(4096));
+    let result = store.read(&version, 9 * 4096, &mut [0; 4097]);
+    assert_eq!(result, Err(Error::ContentsDamaged));
+}
+
+/// The bytes of a node.
+fn node(has_pointers: bool, items: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut data = vec![0x54, 0x51, u8::from(has_pointers), 0, items.len() as u8, 0];
+    let size = items.iter().map(|(key, value)| 4 + key.len() + value.len());
+    data.extend((16 + size.sum::<usize>() as u16).to_le_bytes());
+    data.extend([0; 8]);
+    for (key, value) in items {
+        data.extend([key.len() as u8, 0, value.len() as u8, 0]);
+        data.extend_from_slice(key);
+        data.extend_from_slice(value);
+    }
+    data.resize(BLOCK, 0);
+    data
+}
+
+/// Gives the tree a new root, at a free block.
+fn set_root(disk: &mut MemoryDisk, block: u64, data: &[u8]) {
+    let mut header = header(disk).to_vec();
+    disk.set(block, data);
+    header[40..48].copy_from_slice(&block.to_le_bytes());
+    header[48..52].copy_from_slice(&checksum(data).to_le_bytes());
+    set_header(disk, 1, header);
+}
+
+/// When two pointers can go to one node, some nodes can give a list without an end.
+#[test]
+fn nodes_with_wrong_keys_are_damaged() {
+    let disk = with_file(|_| vec![0, 1, b'a', 255]).into_disk();
+    let root = header(&disk)[40..52].to_vec();
+    let first = key("N", &[&1_u64.to_be_bytes(), b"a"]);
+    let object = 4_u64.to_le_bytes();
+    let other = key("N", &[&1_u64.to_be_bytes(), b"b"]);
+    for (data, expected) in [
+        (node(true, &[(&first, &root)]), Ok(1)),
+        (
+            node(true, &[(&first, &root), (&first, &root)]),
+            Err(Error::RecordDamaged),
+        ),
+        (
+            node(true, &[(&first, &root), (&other, &root)]),
+            Err(Error::RecordDamaged),
+        ),
+        (
+            node(false, &[(&other, &object), (&first, &object)]),
+            Err(Error::RecordDamaged),
+        ),
+    ] {
+        let mut disk = disk.clone();
+        set_root(&mut disk, 500, &data);
+        let mut store = Store::open(disk).unwrap();
+        assert_eq!(store.list(HOME).map(|entries| entries.len()), expected);
+    }
+}
+
 fn new_contents(base: u32, contents: &[u8]) -> Item<'_> {
     let base = VersionNumber(base);
     Item::Contents {

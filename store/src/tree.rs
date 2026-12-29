@@ -23,9 +23,9 @@ const NODE_START: usize = 16;
 const ITEM_START: usize = 4;
 /// The most nodes in memory: 16 MiB of blocks.
 const NODES_IN_MEMORY: usize = 4096;
-/// The most levels of a tree. A correct tree on the largest disk has fewer, so a
-/// longer way means that the record is damaged.
-const MOST_LEVELS: usize = 32;
+/// The most levels of a tree. A real tree has fewer than 10, also on the largest
+/// disk. A longer way means that the record is damaged.
+const MOST_LEVELS: usize = 64;
 
 pub(crate) type Key = Vec<u8>;
 pub(crate) type Value = Vec<u8>;
@@ -47,7 +47,7 @@ pub(crate) struct Tree {
     /// Bytes that a node can use.
     node_size: usize,
     /// Nodes of the last save, by the number of their block.
-    memory: BTreeMap<u64, (Pointer, Rc<Node>)>,
+    memory: BTreeMap<u64, Rc<Node>>,
 }
 
 impl Node {
@@ -75,18 +75,20 @@ impl Node {
             Some((fields.bytes(key)?.to_vec(), fields.bytes(value)?))
         };
         if has_pointers {
-            (0..count)
-                .map(|_| {
-                    let (key, value) = item()?;
-                    Some((key, Pointer::get(&mut Fields::new(value))?))
-                })
-                .collect::<Option<_>>()
-                .map(Self::Pointers)
+            let pointers = (0..count).map(|_| {
+                let (key, value) = item()?;
+                Some((key, Pointer::get(&mut Fields::new(value))?))
+            });
+            let pointers: Vec<_> = pointers.collect::<Option<_>>()?;
+            pointers
+                .is_sorted_by(|(a, _), (b, _)| a < b)
+                .then_some(Self::Pointers(pointers))
         } else {
-            (0..count)
-                .map(|_| item().map(|(key, value)| (key, value.to_vec())))
-                .collect::<Option<_>>()
-                .map(Self::Records)
+            let records = (0..count).map(|_| item().map(|(key, value)| (key, value.to_vec())));
+            let records: Vec<_> = records.collect::<Option<_>>()?;
+            records
+                .is_sorted_by(|(a, _), (b, _)| a < b)
+                .then_some(Self::Records(records))
         }
     }
 
@@ -159,7 +161,7 @@ impl Tree {
     /// Returns the largest size of a key with its value. Three items always fit in
     /// a node.
     fn largest_item(&self) -> usize {
-        (self.node_size.saturating_sub(NODE_START) / 3).saturating_sub(ITEM_START)
+        (self.space() / 3).saturating_sub(ITEM_START)
     }
 
     /// Returns a node. `depth` is the number of nodes above it.
@@ -172,23 +174,33 @@ impl Tree {
         if depth >= MOST_LEVELS {
             return Err(blocks.damaged());
         }
-        if let Some((known, node)) = self.memory.get(&pointer.block)
-            && *known == pointer
-        {
+        if let Some(node) = self.memory.get(&pointer.block) {
             return Ok(Rc::clone(node));
         }
         let data = blocks.read_record(pointer)?;
-        let node =
-            Rc::new(Node::from_block(&data, self.largest_item()).ok_or_else(|| blocks.damaged())?);
-        self.remember(pointer, Rc::clone(&node));
-        Ok(node)
-    }
-
-    fn remember(&mut self, pointer: Pointer, node: Rc<Node>) {
+        let node = Node::from_block(&data, self.largest_item());
+        let node = Rc::new(node.ok_or_else(|| blocks.damaged())?);
         if self.memory.len() >= NODES_IN_MEMORY {
             self.memory.clear();
         }
-        self.memory.insert(pointer.block, (pointer, node));
+        self.memory.insert(pointer.block, Rc::clone(&node));
+        Ok(node)
+    }
+
+    /// Returns the node of an item in a node with pointers. The key of the item is
+    /// the first key of the node. Thus no two items can go to the same node.
+    fn load_child<D: Disk>(
+        &mut self,
+        blocks: &mut Blocks<D>,
+        (key, pointer): &(Key, Pointer),
+        depth: usize,
+    ) -> Result<Rc<Node>> {
+        let node = self.load(blocks, *pointer, depth)?;
+        if node.first_key() == Some(key) {
+            Ok(node)
+        } else {
+            Err(blocks.damaged())
+        }
     }
 
     /// Returns the value of a key.
@@ -197,19 +209,20 @@ impl Tree {
         blocks: &mut Blocks<D>,
         key: &[u8],
     ) -> Result<Option<Value>> {
-        let mut pointer = self.root;
-        for depth in 0.. {
-            match &*self.load(blocks, pointer, depth)? {
+        let mut node = self.load(blocks, self.root, 0)?;
+        for depth in 1.. {
+            let child = match &*node {
                 Node::Records(records) => {
                     let place = records.binary_search_by(|(other, _)| other.as_slice().cmp(key));
                     let record = place.ok().and_then(|place| records.get(place));
                     return Ok(record.map(|(_, value)| value.clone()));
                 }
                 Node::Pointers(children) => match children.get(child_for(children, key)) {
-                    Some((_, child)) => pointer = *child,
+                    Some(child) => self.load_child(blocks, child, depth)?,
                     None => break,
                 },
-            }
+            };
+            node = child;
         }
         Err(blocks.damaged())
     }
@@ -221,19 +234,20 @@ impl Tree {
         prefix: &[u8],
     ) -> Result<Vec<(Key, Value)>> {
         let mut found = Vec::new();
-        self.list_node(blocks, self.root, 0, prefix, &mut found)?;
+        let root = self.load(blocks, self.root, 0)?;
+        self.list_node(blocks, &root, 0, prefix, &mut found)?;
         Ok(found)
     }
 
     fn list_node<D: Disk>(
         &mut self,
         blocks: &mut Blocks<D>,
-        pointer: Pointer,
+        node: &Node,
         depth: usize,
         prefix: &[u8],
         found: &mut Vec<(Key, Value)>,
     ) -> Result<()> {
-        match &*self.load(blocks, pointer, depth)? {
+        match node {
             Node::Records(records) => {
                 let first = records.partition_point(|(key, _)| key.as_slice() < prefix);
                 let records = records.iter().skip(first);
@@ -245,11 +259,13 @@ impl Tree {
             }
             Node::Pointers(children) => {
                 let first = child_for(children, prefix);
-                for (place, (key, child)) in children.iter().enumerate().skip(first) {
-                    if place > first && !key.starts_with(prefix) {
+                let depth = depth.saturating_add(1);
+                for (place, child) in children.iter().enumerate().skip(first) {
+                    if place > first && !child.0.starts_with(prefix) {
                         break;
                     }
-                    self.list_node(blocks, *child, depth.saturating_add(1), prefix, found)?;
+                    let node = self.load_child(blocks, child, depth)?;
+                    self.list_node(blocks, &node, depth, prefix, found)?;
                 }
             }
         }
@@ -263,9 +279,9 @@ impl Tree {
         prefix: &[u8],
     ) -> Result<Option<(Key, Value)>> {
         let is_before_end = |key: &[u8]| key < prefix || key.starts_with(prefix);
-        let mut pointer = self.root;
-        for depth in 0.. {
-            match &*self.load(blocks, pointer, depth)? {
+        let mut node = self.load(blocks, self.root, 0)?;
+        for depth in 1.. {
+            let child = match &*node {
                 Node::Records(records) => {
                     let end = records.partition_point(|(key, _)| is_before_end(key));
                     let last = end.checked_sub(1).and_then(|last| records.get(last));
@@ -276,11 +292,12 @@ impl Tree {
                     // starts before the end has the record, or no child has it.
                     let end = children.partition_point(|(key, _)| is_before_end(key));
                     match children.get(end.saturating_sub(1)) {
-                        Some((_, child)) => pointer = *child,
+                        Some(child) => self.load_child(blocks, child, depth)?,
                         None => break,
                     }
                 }
-            }
+            };
+            node = child;
         }
         Err(blocks.damaged())
     }
@@ -300,17 +317,14 @@ impl Tree {
             return Err(Error::TooLarge);
         }
         let updates: Vec<_> = updates.into_iter().collect();
-        let Updated {
-            mut node,
-            mut last_key,
-        } = self.updated(draft, self.root, 0, &updates)?;
+        let root = self.load(draft.blocks, self.root, 0)?;
+        let mut nodes = self.updated(draft, self.root, &root, 0, &updates)?;
         loop {
-            let nodes = self.write(draft, node, last_key.as_deref())?;
             match nodes.as_slice() {
                 // The record always has runs and changes, so it is never empty.
                 [] => return Err(draft.blocks.damaged()),
                 [(_, root)] => return Ok(*root),
-                _ => (node, last_key) = (Node::Pointers(nodes), None),
+                _ => nodes = self.write_pointers(draft, nodes)?,
             }
         }
     }
@@ -320,86 +334,75 @@ impl Tree {
         self.root = root;
     }
 
-    /// Returns the node at `pointer` with the updates. The nodes below it are in
-    /// the draft, but the node itself is not, because it can be too large.
+    /// Adds a node with its updates to the draft, as one or more blocks. Returns the
+    /// first key and the pointer of each one. A node without items gives no block.
     fn updated<D: Disk>(
         &mut self,
         draft: &mut Draft<'_, '_, D>,
         pointer: Pointer,
+        node: &Node,
         depth: usize,
         updates: &[(Key, Option<Value>)],
-    ) -> Result<Updated> {
-        let node = self.load(draft.blocks, pointer, depth)?;
+    ) -> Result<Vec<(Key, Pointer)>> {
         draft.remove_node(pointer)?;
-        // A later save can put a new node with the same checksum into this block.
+        // A later save can put a different node into this block.
         self.memory.remove(&pointer.block);
-        match &*node {
-            Node::Records(records) => Ok(Updated {
-                last_key: updates.last().map(|(key, _)| key.clone()),
-                node: Node::Records(merged(records, updates)),
-            }),
-            Node::Pointers(children) => {
-                let mut nodes = Vec::with_capacity(children.len().saturating_add(1));
-                let mut last_key = None;
-                let mut updates = updates;
-                let next_keys = children.iter().skip(1).map(|(key, _)| Some(key));
-                for ((key, child), next) in children.iter().zip(next_keys.chain([None])) {
-                    let count = next.map_or(updates.len(), |next| {
-                        updates.partition_point(|(key, _)| key < next)
-                    });
-                    let (own, later) = updates.split_at_checked(count).unwrap_or((updates, &[]));
-                    updates = later;
-                    if own.is_empty() {
-                        nodes.push((key.clone(), *child));
-                    } else {
-                        let child = self.updated(draft, *child, depth.saturating_add(1), own)?;
-                        let new = self.write(draft, child.node, child.last_key.as_deref())?;
-                        last_key = new.last().map(|(key, _)| key.clone());
-                        nodes.extend(new);
-                    }
-                }
-                let node = Node::Pointers(nodes);
-                Ok(Updated { node, last_key })
+        let children = match node {
+            Node::Records(records) => {
+                let records = merged(records, updates);
+                let last_key = updates.last().map_or_default(|(key, _)| key.as_slice());
+                let parts = split(records, self.space(), last_key, |(_, value)| value.len());
+                return write(draft, parts.into_iter().map(Node::Records));
+            }
+            Node::Pointers(children) => children,
+        };
+        let depth = depth.saturating_add(1);
+        let mut nodes = Vec::with_capacity(children.len().saturating_add(1));
+        let mut updates = updates;
+        let next_keys = children.iter().skip(1).map(|(key, _)| Some(key));
+        for (child, next) in children.iter().zip(next_keys.chain([None])) {
+            let count = next.map_or(updates.len(), |next| {
+                updates.partition_point(|(key, _)| key < next)
+            });
+            let (own, later) = updates.split_at_checked(count).unwrap_or((updates, &[]));
+            updates = later;
+            if own.is_empty() {
+                nodes.push(child.clone());
+            } else {
+                let node = self.load_child(draft.blocks, child, depth)?;
+                nodes.extend(self.updated(draft, child.1, &node, depth, own)?);
             }
         }
+        self.write_pointers(draft, nodes)
     }
 
-    /// Adds a node to the draft, as one or more blocks. Returns the first key and
-    /// the pointer of each one. A node without items gives no block.
-    ///
-    /// `last_key` is the last key in the node that the save changed, see [`split`].
-    fn write<D: Disk>(
+    fn write_pointers<D: Disk>(
         &self,
         draft: &mut Draft<'_, '_, D>,
-        node: Node,
-        last_key: Option<&[u8]>,
+        pointers: Vec<(Key, Pointer)>,
     ) -> Result<Vec<(Key, Pointer)>> {
-        let space = self.node_size.saturating_sub(NODE_START);
-        let parts = match node {
-            Node::Records(records) => split(records, space, last_key, |(_, value)| value.len())
-                .into_iter()
-                .map(Node::Records)
-                .collect::<Vec<_>>(),
-            Node::Pointers(pointers) => split(pointers, space, last_key, |_| Pointer::SIZE)
-                .into_iter()
-                .map(Node::Pointers)
-                .collect(),
-        };
-        let mut written = Vec::with_capacity(parts.len());
-        for part in parts {
-            if let Some(key) = part.first_key().cloned() {
-                written.push((key, draft.add_node(part.to_block())?));
-            }
-        }
-        Ok(written)
+        let parts = split(pointers, self.space(), &[], |_| Pointer::SIZE);
+        write(draft, parts.into_iter().map(Node::Pointers))
+    }
+
+    /// Bytes for items in a node.
+    fn space(&self) -> usize {
+        self.node_size.saturating_sub(NODE_START)
     }
 }
 
-/// A node that changed, and is not on the disk yet.
-struct Updated {
-    node: Node,
-    /// The last changed key in this node.
-    last_key: Option<Key>,
+/// Adds nodes to the draft. Returns the first key and the pointer of each one.
+fn write<D: Disk>(
+    draft: &mut Draft<'_, '_, D>,
+    nodes: impl Iterator<Item = Node>,
+) -> Result<Vec<(Key, Pointer)>> {
+    let mut written = Vec::new();
+    for node in nodes {
+        if let Some(key) = node.first_key().cloned() {
+            written.push((key, draft.add_node(node.to_block())?));
+        }
+    }
+    Ok(written)
 }
 
 /// Returns `records` with the updates. The two lists are in the order of the keys.
@@ -421,15 +424,15 @@ fn merged(records: &[(Key, Value)], updates: &[(Key, Option<Value>)]) -> Vec<(Ke
 
 /// Divides items into parts of `space` bytes or less.
 ///
-/// The next save often adds an item directly after the last one of this save, for
-/// example the next version of the same file. So the parts up to `last_key` become
-/// full, and the items after it go into a different part. Then the full parts do
-/// not change any more. When `last_key` is near the start, all parts get about the
-/// same size, so that each one has space for more items.
+/// The next save often adds an item directly after `last_key`, the last one of this
+/// save. An example is the next version of the same file. So the parts up to
+/// `last_key` become full, and do not change any more. When `last_key` is near the
+/// start, all parts get about the same size, so that each one has space for more
+/// items.
 fn split<T>(
     mut items: Vec<(Key, T)>,
     space: usize,
-    last_key: Option<&[u8]>,
+    last_key: &[u8],
     value_size: impl Fn(&(Key, T)) -> usize,
 ) -> Vec<Vec<(Key, T)>> {
     let size = |item: &(Key, T)| {
@@ -442,9 +445,7 @@ fn split<T>(
     if total <= space {
         return vec![items];
     }
-    let end = last_key.map_or(0, |last| {
-        items.partition_point(|(key, _)| key.as_slice() <= last)
-    });
+    let end = items.partition_point(|(key, _)| key.as_slice() <= last_key);
     let mut later = items.split_off(end);
     if sum(&items) < total / 2 {
         items.append(&mut later);
@@ -452,10 +453,11 @@ fn split<T>(
         return fill(items, total.div_ceil(count), size);
     }
     let mut parts = fill(items, space, size);
+    // The later items did not change, so they fit in one part.
     let last = parts.last().map_or(0, |part| sum(part));
     match parts.last_mut() {
         Some(part) if last.saturating_add(sum(&later)) <= space => part.append(&mut later),
-        _ => parts.extend(split(later, space, None, value_size)),
+        _ => parts.push(later),
     }
     parts
 }
