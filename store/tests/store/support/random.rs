@@ -2,7 +2,43 @@
 
 //! Random numbers that are the same for each start of a test.
 
-/// SplitMix64.
+use core::panic::AssertUnwindSafe;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::panic::{catch_unwind, resume_unwind};
+use std::thread;
+
+/// Does `work` for each seed from 0 to `count`, on all processors. When one seed
+/// fails, it shows the seed and stops.
+pub(crate) fn each_seed<T: Send>(count: usize, work: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let threads = thread::available_parallelism().unwrap().get();
+    let one_thread = || {
+        let mut results = Vec::new();
+        loop {
+            let seed = next.fetch_add(1, Ordering::Relaxed);
+            if seed >= count {
+                return results;
+            }
+            match catch_unwind(AssertUnwindSafe(|| work(seed as u64))) {
+                Ok(result) => results.push(result),
+                Err(error) => {
+                    eprintln!("the work with seed {seed} failed");
+                    next.store(count, Ordering::Relaxed);
+                    resume_unwind(error);
+                }
+            }
+        }
+    };
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(one_thread)).collect();
+        let results = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap());
+        results.collect()
+    })
+}
+
+/// The method `SplitMix64`.
 #[derive(Clone, Debug)]
 pub(crate) struct Random(pub(crate) u64);
 

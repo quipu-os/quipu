@@ -22,6 +22,8 @@ pub(crate) struct Image {
     pub(crate) depth: usize,
     /// All blocks in use, with the number of pointers to them.
     pub(crate) counters: BTreeMap<u64, u32>,
+    /// The blocks with the tree.
+    pub(crate) nodes: Vec<u64>,
     /// The blocks with contents, also the pointer blocks.
     pub(crate) contents: Vec<u64>,
 }
@@ -94,9 +96,11 @@ pub(crate) fn check(disk: &MemoryDisk) -> Image {
     let mut records = BTreeMap::new();
     let root = (u64_at(&header, 40), u32_at(&header, 48));
     let (_, depth) = reader.node(root, true, &mut records);
-    let nodes = reader.counters.len() - 4;
+    let is_header = |block: &u64| HEADERS.as_flattened().contains(block);
+    let nodes = reader.counters.keys().copied();
+    let nodes: Vec<_> = nodes.filter(|block| !is_header(block)).collect();
     let versions = reader.versions(&records);
-    let used_by_record = nodes + reader.counter_blocks(&header, blocks);
+    let used_by_record = nodes.len() + reader.counter_blocks(&header, blocks);
     let image = Image {
         save: u64_at(&header, 32),
         next_object: u64_at(&header, 56),
@@ -107,6 +111,7 @@ pub(crate) fn check(disk: &MemoryDisk) -> Image {
         records,
         depth,
         counters: reader.counters,
+        nodes,
         contents: reader.contents,
     };
     assert_eq!(

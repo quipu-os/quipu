@@ -306,7 +306,7 @@ impl Model {
             .filter(|(_, version)| version.kind == Kind::Folder);
         let folders = folders
             .map(|(object, _)| object)
-            .chain([ObjectNumber::HOME, ObjectNumber::SETTINGS]);
+            .chain((1..4).map(ObjectNumber));
         for folder in folders {
             let entries = self.live().filter(|(_, version)| version.folder == folder);
             let mut expected: Vec<_> = entries

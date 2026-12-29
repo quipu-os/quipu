@@ -7,6 +7,7 @@
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     clippy::indexing_slicing,
+    clippy::panic,
     clippy::string_slice,
     clippy::unwrap_used,
     reason = "a panic in a test, also in its shared parts, is a failed test"
@@ -14,11 +15,13 @@
 
 extern crate alloc;
 
+mod damage;
 mod format;
 mod histories;
 mod images;
 mod objects;
 mod open;
+mod power;
 mod record;
 mod rules;
 mod support;

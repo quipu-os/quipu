@@ -363,7 +363,7 @@ impl World {
             data.extend((0..BLOCK_SIZE).map(|at| (at % 251 * (seed + 1)) as u8));
         }
         let end = self.random.pick(&[0, 1, 10, 11, 100, 1024, 1025, 4095]);
-        data.extend((0..end).map(|at| at as u8));
+        data.extend((0..end).map(|at: usize| at as u8));
         data
     }
 

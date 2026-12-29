@@ -68,10 +68,20 @@ pub(crate) fn fail(
         let data = match failure {
             Failure::Nothing => old,
             Failure::All => Rc::clone(new),
-            Failure::Without(lost) if lost == place => old,
-            Failure::Without(_) => Rc::clone(new),
-            Failure::Only(only) if only == place => Rc::clone(new),
-            Failure::Only(_) => old,
+            Failure::Without(lost) => {
+                if lost == place {
+                    old
+                } else {
+                    Rc::clone(new)
+                }
+            }
+            Failure::Only(only) => {
+                if only == place {
+                    Rc::clone(new)
+                } else {
+                    old
+                }
+            }
             Failure::Sectors => sectors(&old, new, random),
             Failure::Parts => part(&old, new, random),
             Failure::Mixed => match random.below(5) {

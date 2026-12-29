@@ -3,10 +3,7 @@
 //! Random histories. The store and a very simple model do the same work, and must
 //! always agree.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::thread;
-
+use crate::support::random::each_seed;
 use crate::support::work::{Counts, World};
 
 /// Histories in each automatic check. `HISTORIES=4000000` changes this before a
@@ -18,34 +15,12 @@ fn histories() -> usize {
     std::env::var("HISTORIES").map_or(HISTORIES, |number| number.parse().unwrap())
 }
 
-/// Does `work` for each seed, on all processors. Returns what happened.
-fn each_seed(count: usize, work: impl Fn(u64) -> Counts + Sync) -> Counts {
-    let next = AtomicUsize::new(0);
-    let threads = thread::available_parallelism().unwrap().get();
-    let one_thread = || {
-        let mut counts = Counts::default();
-        loop {
-            let seed = next.fetch_add(1, Ordering::Relaxed);
-            if seed >= count {
-                return counts;
-            }
-            match catch_unwind(AssertUnwindSafe(|| work(seed as u64))) {
-                Ok(new) => counts.add(new),
-                Err(error) => {
-                    eprintln!("the history with seed {seed} failed");
-                    next.store(count, Ordering::Relaxed);
-                    resume_unwind(error);
-                }
-            }
-        }
-    };
+/// Does `work` for each seed, and adds what happened.
+fn count_all(count: usize, work: impl Fn(u64) -> Counts + Sync) -> Counts {
     let mut counts = Counts::default();
-    thread::scope(|scope| {
-        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(one_thread)).collect();
-        for thread in threads {
-            counts.add(thread.join().unwrap());
-        }
-    });
+    for new in each_seed(count, work) {
+        counts.add(new);
+    }
     println!("{count} histories: {counts:#?}");
     counts
 }
@@ -53,7 +28,7 @@ fn each_seed(count: usize, work: impl Fn(u64) -> Counts + Sync) -> Counts {
 #[test]
 fn store_agrees_with_the_model() {
     let count = histories();
-    let counts = each_seed(count, |seed| {
+    let counts = count_all(count, |seed| {
         let mut world = World::new(seed);
         // Most histories are short, because a short one that fails is easier to
         // understand.
@@ -79,7 +54,7 @@ fn store_agrees_with_the_model() {
 #[test]
 fn store_agrees_with_the_model_on_a_full_disk() {
     let count = histories() / 100;
-    let counts = each_seed(count, |seed| {
+    let counts = count_all(count, |seed| {
         let mut world = World::almost_full(seed);
         for _ in 0..40 {
             world.step();
