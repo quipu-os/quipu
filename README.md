@@ -33,10 +33,11 @@ cargo test --workspace
 ```
 
 To start the system, you need Linux with QEMU, the UEFI firmware for QEMU,
-mtools and a C compiler:
+mtools, a C compiler, curl and xz:
 
-- Arch Linux: `qemu-desktop edk2-ovmf mtools gcc`
-- Debian and Ubuntu: `qemu-system-x86 qemu-system-gui ovmf mtools fdisk gcc`
+- Arch Linux: `qemu-desktop edk2-ovmf mtools gcc curl xz`
+- Debian and Ubuntu: `qemu-system-x86 qemu-system-gui ovmf mtools fdisk
+  gcc curl xz-utils`
 
 ```sh
 cargo xtask run    # build the start image and start it in QEMU

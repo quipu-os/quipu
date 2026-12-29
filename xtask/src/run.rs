@@ -3,7 +3,7 @@
 //! The start of the system for a developer.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::Stdio;
 
 use crate::machine::{self, Firmware};
@@ -40,12 +40,17 @@ pub fn run(firmware: Firmware) -> Result<()> {
         .map_err(|error| format!("cannot start QEMU: {error}"))?;
     if let Some(output) = qemu.stdout.take() {
         for line in BufReader::new(output).split(b'\n') {
-            println!("{}", text(&line?));
+            // Without a reader, for example after `| head`, the task ends.
+            writeln!(io::stdout(), "{}", text(&line?))?;
         }
     }
     let status = qemu.wait()?;
     if !status.success() {
         return Err(format!("QEMU stopped with an error: {status}").into());
+    }
+    if display == "none" {
+        // Nobody can close a window here, and Ctrl+C also ends this task.
+        return Err("the machine stopped, because the kernel restarted it".into());
     }
     Ok(())
 }
@@ -54,7 +59,8 @@ pub fn run(firmware: Firmware) -> Result<()> {
 ///
 /// The firmware writes codes that clear the terminal of the developer and
 /// change its size. The result does not contain them.
-fn text(line: &[u8]) -> String {
+#[must_use]
+pub fn text(line: &[u8]) -> String {
     let line = String::from_utf8_lossy(line);
     let mut text = String::new();
     let mut characters = line.trim_end().chars();

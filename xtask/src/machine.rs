@@ -33,7 +33,10 @@ const UEFI_FILES: [&str; 3] = [
 ///
 /// Returns an error when this computer has no UEFI firmware for QEMU.
 pub fn command(firmware: Firmware, image: &Path, disk: &Path) -> Result<Command> {
-    let mut qemu = Command::new(QEMU);
+    // `setpriv` tells Linux to stop QEMU when the thread that started it ends.
+    // Otherwise a QEMU without a window can stay, and it locks the disk.
+    let mut qemu = Command::new("setpriv");
+    qemu.args(["--pdeathsig", "TERM", QEMU]);
     qemu.args(["-machine", "q35", "-smp", "1", "-m", "256M"]);
     // KVM is much faster. Without it, QEMU calculates each instruction.
     qemu.args(["-accel", "kvm", "-accel", "tcg", "-cpu", "max"]);

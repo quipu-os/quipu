@@ -12,7 +12,7 @@ use core::slice;
 use kernel_logic::map::{Access, MapError, PageMap, Tables};
 use kernel_logic::pages::{FreePages, PAGE_SIZE, Page};
 
-use super::processor::{address, pointer, use_map};
+use super::processor::{address, can_protect_data, pointer, use_map};
 use super::{StartError, limine};
 
 // `kernel.ld` defines these places.
@@ -45,6 +45,11 @@ impl Memory {
     /// Takes the control of the memory from Limine. After this, the answers of
     /// Limine are not available any more.
     pub(super) fn start() -> Result<Self, StartError> {
+        // Without NX, the processor would refuse each page for data. The error
+        // handler needs such a page too, so the machine would only restart.
+        if !can_protect_data() {
+            return Err(StartError::OldProcessor("NX"));
+        }
         let offset = limine::direct_map_offset()?;
         // SAFETY: This function does not take a page after it adds the memory
         // of the list.

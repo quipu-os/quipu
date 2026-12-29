@@ -3,7 +3,7 @@
 //! Single instructions of the processor.
 
 use core::arch::asm;
-use core::arch::x86_64::_rdtsc;
+use core::arch::x86_64::{__cpuid, _rdtsc};
 use core::ptr;
 
 use kernel_logic::pages::Page;
@@ -83,6 +83,12 @@ pub(super) fn wait_for_interrupt() {
     // SAFETY: The kernel has code for each interrupt. The processor permits the
     // first interrupt only after the instruction that follows `sti`.
     unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
+}
+
+/// Returns if a page of the memory map can forbid that its data runs as code
+/// (NX).
+pub(super) fn can_protect_data() -> bool {
+    __cpuid(0x8000_0001).edx & 1 << 20 != 0
 }
 
 /// Returns the address that the last page fault tried to use.

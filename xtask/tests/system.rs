@@ -11,16 +11,16 @@
 
 use core::time::Duration;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Instant;
 
 use xtask::machine::{self, Firmware};
-use xtask::{disk, image, repository};
+use xtask::{disk, image, repository, run};
 
 /// Without KVM, the firmware alone can need more than 10 s.
 const TIME_LIMIT: Duration = Duration::from_secs(120);
@@ -65,10 +65,7 @@ impl System {
         let (sender, lines) = channel();
         thread::spawn(move || {
             for line in output.split(b'\n') {
-                let line = String::from_utf8_lossy(&line.unwrap())
-                    .trim_end()
-                    .to_owned();
-                if sender.send(line).is_err() {
+                if sender.send(run::text(&line.unwrap())).is_err() {
                     break;
                 }
             }
@@ -97,6 +94,23 @@ impl System {
             assert!(!line.contains("KERNEL ERROR"), "{}", self.log.join("\n"));
         }
     }
+
+    /// Reads the log for one more second. An error can come after the last line
+    /// that a test expects.
+    fn runs_without_error(&mut self) {
+        let start = Instant::now();
+        while let Some(rest) = Duration::from_secs(1).checked_sub(start.elapsed()) {
+            match self.lines.recv_timeout(rest) {
+                Ok(line) => self.log.push(line),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the machine stopped:\n{}", self.log.join("\n"))
+                }
+            }
+        }
+        let log = self.log.join("\n");
+        assert!(!log.contains("KERNEL ERROR"), "{log}");
+    }
 }
 
 impl Drop for System {
@@ -114,6 +128,7 @@ fn start_image_starts_the_kernel_with_uefi() {
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with UEFI");
     system.wait_for("the kernel is ready");
+    system.runs_without_error();
 }
 
 #[test]
@@ -137,6 +152,7 @@ fn start_image_starts_the_kernel_with_bios() {
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with BIOS");
     system.wait_for("the kernel is ready");
+    system.runs_without_error();
 }
 
 #[test]
@@ -197,6 +213,40 @@ fn virtual_machine_has_the_devices_of_the_specification() {
 
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
+fn qemu_stops_when_its_task_ends() {
+    let folder = repository().join("target/system-tests/task-ends");
+    fs::create_dir_all(&folder).unwrap();
+    let image = folder.join("start.img");
+    fs::write(&image, [0; 512]).unwrap();
+    let store = folder.join("disk.img");
+    disk::prepare(&store).unwrap();
+    let task = thread::spawn(move || {
+        let mut qemu = machine::command(Firmware::Bios, &image, &store)
+            .unwrap()
+            .args(["-S", "-display", "none", "-monitor", "stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The monitor writes its first text when QEMU runs.
+        let output = qemu.stdout.as_mut().unwrap();
+        output.read_exact(&mut [0; 4]).unwrap();
+        qemu
+    });
+    let mut qemu = task.join().unwrap();
+    let start = Instant::now();
+    while qemu.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            qemu.kill().unwrap();
+            panic!("QEMU did not stop");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
 #[should_panic(expected = "KERNEL ERROR")]
 fn kernel_error_fails_a_test_that_waits_for_a_different_line() {
     let mut system = System::start_test("panic");
@@ -217,6 +267,15 @@ fn instruction_that_does_not_exist_is_a_kernel_error() {
     let mut system = System::start_test("bad-instruction");
     let error = system.wait_for("KERNEL ERROR");
     assert!(error.contains("invalid instruction"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn processor_that_cannot_protect_data_is_a_kernel_error() {
+    let processor = ["-cpu", "max,-nx"];
+    let mut system = System::start_image(Firmware::Bios, None, &processor);
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("the processor has no NX"), "{error}");
 }
 
 #[test]

@@ -11,6 +11,7 @@ pub mod machine;
 pub mod run;
 
 use core::error::Error;
+use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -18,9 +19,14 @@ use std::process::{Command, Stdio};
 pub type Result<T> = core::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Returns the folder of the repository.
+///
+/// Cargo gives the folder at each start. The folder of the build can be wrong,
+/// because the repository can move, and cargo does not build again then.
 #[must_use]
 pub fn repository() -> PathBuf {
-    let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let xtask = env::var_os("CARGO_MANIFEST_DIR");
+    let xtask = xtask.unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let xtask = Path::new(&xtask);
     xtask.parent().unwrap_or(xtask).to_path_buf()
 }
 

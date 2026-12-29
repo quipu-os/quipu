@@ -7,12 +7,8 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
 
 use crate::{Result, limine, output, repository};
-
-/// Two builds at the same time would write to the same files in `target`.
-static BUILD: Mutex<()> = Mutex::new(());
 
 const IMAGE_SIZE: u64 = 48 << 20;
 const PARTITION_START: &str = "1M";
@@ -28,8 +24,14 @@ const PARTITION_SECTORS: &str = "96256";
 /// Returns an error when a build step fails, or when the checksum of Limine is
 /// wrong.
 pub fn build(image: &Path, test: Option<&str>) -> Result<()> {
-    let _one_build = BUILD.lock().unwrap_or_else(PoisonError::into_inner);
-    let limine = limine::files(&repository().join("target/limine"))?;
+    let target = repository().join("target");
+    fs::create_dir_all(&target)?;
+    // Two builds use the same files in `target`, also when they are in two
+    // processes. The second one waits here until the first one ends.
+    let one_build = File::create(target.join("start-image.lock"))?;
+    one_build.lock()?;
+
+    let limine = limine::files(&target.join("limine"))?;
     let kernel = build_kernel(test.is_some())?;
 
     let files = image.with_extension("files");
@@ -53,7 +55,9 @@ randomise_memory: {old_data}
         ),
     )?;
 
-    let _ = fs::remove_file(image);
+    // A different QEMU can use the old image, so that file does not change.
+    let result = image;
+    let image = &files.join("start.img");
     File::create(image)?.set_len(IMAGE_SIZE)?;
     make_partition(image)?;
     let mut partition = image.as_os_str().to_owned();
@@ -84,6 +88,7 @@ randomise_memory: {old_data}
             .args(["bios-install", "--quiet"])
             .arg(image),
     )?;
+    fs::rename(image, result)?;
     fs::remove_dir_all(files)?;
     Ok(())
 }
