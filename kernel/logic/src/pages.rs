@@ -26,6 +26,12 @@ impl Page {
     pub const fn address(self) -> u64 {
         self.0
     }
+
+    /// Returns the page that is `count` pages after this one.
+    #[must_use]
+    pub const fn after(self, count: u64) -> Self {
+        Self(self.0.wrapping_add(count.wrapping_mul(PAGE_SIZE)))
+    }
 }
 
 /// A page cannot get into the list of free pages.
@@ -106,6 +112,46 @@ impl<'words> FreePages<'words> {
         let page = page.checked_add(u64::from(bit))?;
         page.checked_mul(PAGE_SIZE).map(Page)
     }
+
+    /// Takes `count` pages that are in one piece, and returns the first one.
+    /// Returns `None` when there is no such piece. The pages contain old data.
+    pub fn take_piece(&mut self, count: u64) -> Option<Page> {
+        let end = u64::try_from(self.words.len()).ok()?;
+        let end = end.checked_mul(PAGES_IN_WORD)?;
+        let mut first = 0;
+        let mut found = 0;
+        for page in 0..end {
+            if found == count {
+                break;
+            }
+            if self.is_free(page) {
+                found = found.wrapping_add(1);
+            } else {
+                first = page.wrapping_add(1);
+                found = 0;
+            }
+        }
+        if found != count || count == 0 {
+            return None;
+        }
+        for page in first..first.checked_add(count)? {
+            let word = self
+                .words
+                .get_mut(usize::try_from(page / PAGES_IN_WORD).ok()?)?;
+            *word &= !(1 << (page % PAGES_IN_WORD));
+        }
+        self.count = self.count.saturating_sub(count);
+        first.checked_mul(PAGE_SIZE).map(Page)
+    }
+
+    /// Returns if the page with this number is free. The first page of the
+    /// machine has the number 0.
+    #[must_use]
+    pub fn is_free(&self, page: u64) -> bool {
+        let word = usize::try_from(page / PAGES_IN_WORD).ok();
+        let word = word.and_then(|index| self.words.get(index));
+        word.is_some_and(|word| word & 1 << (page % PAGES_IN_WORD) != 0)
+    }
 }
 
 #[cfg(test)]
@@ -183,5 +229,30 @@ mod tests {
 
         assert_eq!(free.add(end..end + 0x1000), Err(AddError::TooHigh));
         assert_eq!(take_all(&mut free), [end - 0x1000]);
+    }
+
+    #[test]
+    fn piece_has_pages_that_follow_each_other() {
+        let mut words = [0; 3];
+        let mut free = FreePages::new(&mut words);
+        free.add(0x1000..0x4000).unwrap();
+        // The larger piece goes over the end of the first word.
+        free.add(0x3_e000..0x4_2000).unwrap();
+
+        assert_eq!(free.take_piece(5), None);
+        assert_eq!(free.take_piece(0), None);
+        assert_eq!(free.take_piece(4).map(Page::address), Some(0x3_e000));
+        assert_eq!(free.count(), 3);
+        assert_eq!(free.take_piece(3).map(Page::address), Some(0x1000));
+        assert_eq!(take_all(&mut free), []);
+    }
+
+    #[test]
+    fn piece_can_be_at_the_end_of_the_memory() {
+        let mut words = [0; 1];
+        let mut free = FreePages::new(&mut words);
+        free.add(0x3_e000..0x4_0000).unwrap();
+
+        assert_eq!(free.take_piece(2).map(Page::address), Some(0x3_e000));
     }
 }

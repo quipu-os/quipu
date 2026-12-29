@@ -5,6 +5,14 @@
 
 #![no_std]
 
+#[cfg(test)]
+extern crate alloc;
+
 pub mod clock;
+mod file;
+pub mod kernel;
+pub mod machine;
 pub mod map;
+pub mod memory;
 pub mod pages;
+mod schedule;

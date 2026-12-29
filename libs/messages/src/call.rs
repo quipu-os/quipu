@@ -650,6 +650,15 @@ pub struct Output {
     pub received: Option<Received>,
 }
 
+impl From<Message> for Output {
+    fn from(message: Message) -> Self {
+        Self {
+            message,
+            received: None,
+        }
+    }
+}
+
 /// What `receive` gives in addition to the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Received {

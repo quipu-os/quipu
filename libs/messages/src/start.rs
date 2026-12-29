@@ -81,7 +81,7 @@ pub struct TooLarge;
 pub struct Info<'page>(&'page [u8; INFO_SIZE]);
 
 impl<'page> Info<'page> {
-    /// Reads a page that [`write`] filled.
+    /// Reads a page that [`write()`] filled.
     #[must_use]
     pub const fn new(page: &'page [u8; INFO_SIZE]) -> Self {
         Self(page)
