@@ -3,6 +3,10 @@
 //! Shared parts of the tests.
 
 pub(crate) mod disk;
+pub(crate) mod model;
+pub(crate) mod power;
+pub(crate) mod random;
+pub(crate) mod work;
 
 use self::disk::MemoryDisk;
 use quipu_store::{

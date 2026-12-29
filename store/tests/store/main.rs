@@ -15,6 +15,7 @@
 extern crate alloc;
 
 mod format;
+mod histories;
 mod images;
 mod objects;
 mod open;
