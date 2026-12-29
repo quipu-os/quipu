@@ -448,10 +448,15 @@ impl World {
         self.active.clear();
     }
 
-    /// Checks that everything in the store is correct.
-    pub(crate) fn check(&mut self) {
+    /// Checks that the store shows the same as the model.
+    pub(crate) fn compare(&mut self) {
         assert_eq!(self.now.compare(&mut self.store), []);
         assert!(!self.store.is_read_only());
+    }
+
+    /// Checks that the store shows the same as the model, and checks each block.
+    pub(crate) fn check(&mut self) {
+        self.compare();
         crate::tool::check::check(self.store.disk());
     }
 

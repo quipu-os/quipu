@@ -65,7 +65,7 @@ fn store_agrees_with_the_model() {
         for _ in 0..steps {
             world.step();
         }
-        world.check();
+        world.compare();
         world.restart();
         world.check();
         world.counts
@@ -84,7 +84,7 @@ fn store_agrees_with_the_model_on_a_full_disk() {
         for _ in 0..40 {
             world.step();
         }
-        world.check();
+        world.compare();
         world.restart();
         world.check();
         world.counts

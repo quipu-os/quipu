@@ -130,14 +130,16 @@ impl<D: Disk> Blocks<D> {
     pub(crate) fn can_get(&mut self, header: &Header) -> Result<bool> {
         let copy = header.to_block();
         let place = header.place();
-        let mut data = vec![0; BLOCK_SIZE];
+        let empty = vec![0; BLOCK_SIZE];
+        let mut data = empty.clone();
         for block in 0..u64::from(FIRST_BLOCKS) {
             self.disk
                 .read(block, &mut data)
                 .map_err(|DiskError| Error::NoStore)?;
-            let is_header = place.contains(&block);
             let mut bytes = data.iter().zip(&copy);
-            if !bytes.all(|(byte, new)| *byte == 0 || is_header && byte == new) {
+            let is_part_of_header =
+                place.contains(&block) && bytes.all(|(byte, new)| *byte == 0 || byte == new);
+            if data != empty && !is_part_of_header {
                 return Ok(false);
             }
         }

@@ -4,6 +4,8 @@
 //! docs/specs/milestone-1.md, section "Disk format", and uses nothing from the
 //! library. Thus an error in the library cannot hide an error on the disk.
 
+use std::sync::LazyLock;
+
 pub(crate) mod check;
 pub(crate) mod write;
 
@@ -52,9 +54,20 @@ const TABLE: [u32; 256] = {
     table
 };
 
-/// CRC-32C, one byte at a time.
+/// Two bytes at a time: a table with the checksum of each pair.
+static PAIRS: LazyLock<Vec<u32>> = LazyLock::new(|| {
+    let next = |sum: u32| sum >> 8 ^ TABLE[usize::from(sum as u8)];
+    (0..1 << 16).map(|pair| next(next(pair))).collect()
+});
+
+/// CRC-32C.
 pub(crate) fn checksum(data: &[u8]) -> u32 {
-    !data.iter().fold(!0, |sum, byte| {
+    let (pairs, rest) = data.as_chunks();
+    let table = PAIRS.as_slice();
+    let sum = pairs.iter().fold(!0, |sum: u32, pair| {
+        sum >> 16 ^ table[usize::from(sum as u16 ^ u16::from_le_bytes(*pair))]
+    });
+    !rest.iter().fold(sum, |sum, byte| {
         sum >> 8 ^ TABLE[usize::from(sum as u8 ^ byte)]
     })
 }
