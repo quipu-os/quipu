@@ -23,7 +23,7 @@ mod test_program {
     use program::messages::call::{
         CallError, Index, Level, Message, PAGE_SIZE, Registers, Request, Rights, Use,
     };
-    use program::{memory_map, memory_new, raw_call, receive, send, time};
+    use program::{memory_map, memory_new, memory_unmap, raw_call, receive, send, time};
 
     program::start!(main);
 
@@ -39,6 +39,7 @@ mod test_program {
         // The program file has zeros here, also when a different program had the
         // same place before.
         assert_eq!(OWN.swap(start, Ordering::Relaxed), 0);
+        assert_eq!(data_segment(), 0, "it is from a different program");
         let role = Role::ALL
             .into_iter()
             .find(|role| role.start_number(number) == start);
@@ -325,6 +326,8 @@ mod test_program {
                 14 => asm!("mov cr3, {}", in(reg) 0_u64),
                 15 => fill_stack(0),
                 // The kernel must not use the stack of the program.
+                16 => write_to_removed_memory(),
+                17 => asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop"),
                 BAD_STACK => asm!(
                     "mov rsp, 1 << 63",
                     "mov eax, 18",
@@ -336,6 +339,28 @@ mod test_program {
             }
         }
         0
+    }
+
+    fn write_to_removed_memory() {
+        let memory = memory_new(PAGE_SIZE).unwrap();
+        // SAFETY: No other code uses the address.
+        unsafe { memory_map(memory, FREE, 0, PAGE_SIZE, Use::ReadWrite) }.unwrap();
+        let page: *mut u64 = ptr::with_exposed_provenance_mut(usize::try_from(FREE).unwrap());
+        // SAFETY: The memory is at this address.
+        unsafe { page.write_volatile(1) }
+        // SAFETY: Only the next line uses the memory, and it must fail.
+        unsafe { memory_unmap(FREE, PAGE_SIZE) }.unwrap();
+        // SAFETY: This stops the program, also when the processor has the
+        // address in its cache.
+        unsafe { page.write_volatile(1) }
+    }
+
+    /// Returns a segment register that the kernel must clear for each program.
+    fn data_segment() -> u16 {
+        let segment;
+        // SAFETY: The instruction only reads the register.
+        unsafe { asm!("mov {:x}, es", out(reg) segment, options(nomem, nostack)) }
+        segment
     }
 
     /// Calls itself until the stack is full.
@@ -359,6 +384,8 @@ mod test_program {
             "push r14",
             "push r15",
             "push rdi",
+            "mov eax, 0x1b", // The segment for the data of programs
+            "mov es, eax",
             "2:",
             "mov ebx, 2",
             "mov ebp, 3",
@@ -399,13 +426,19 @@ mod test_program {
             "cmp r10, -5",
             "jne 4f",
             "mov eax, 18", // The call `time`
-            "std",
+            // Three flags that must not have an effect on the kernel: the
+            // direction, the nested task and the check of the alignment.
+            "pushfq",
+            "or qword ptr [rsp], 0x44400",
+            "popfq",
             "syscall",
             "pushfq",
-            "cld",
             "pop rcx",
-            "test ecx, 0x400", // The direction flag
-            "jz 4f",
+            "push 2",
+            "popfq",
+            "and ecx, 0x44400",
+            "cmp ecx, 0x44400",
+            "jne 4f",
             "test rax, rax",
             "jnz 4f",
             "cmp rbx, 2",

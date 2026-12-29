@@ -13,6 +13,10 @@ use program::{
 
 use crate::tools::{Starter, map, number};
 
+/// The kernel can have this number of programs at the same time, with the
+/// launcher.
+const PROGRAMS: u32 = 32;
+
 pub(crate) fn life_of_a_program() {
     let starter = Starter::new();
     let program = starter.make(1 << 20, 9);
@@ -29,6 +33,18 @@ pub(crate) fn life_of_a_program() {
     // It is already stopped, so this does nothing.
     program_stop(program).unwrap();
     access_drop(program).unwrap();
+
+    // Each program here has the only access to the one before. The kernel
+    // releases all of them at the same time, and its stack is long enough.
+    for _ in 0..3 {
+        let mut last = starter.make(1 << 20, 1);
+        for _ in 0..PROGRAMS - 2 {
+            let program = starter.make(1 << 20, 1);
+            program_give(program, last).unwrap();
+            last = program;
+        }
+        access_drop(last).unwrap();
+    }
 }
 
 pub(crate) fn no_access() {
@@ -39,7 +55,7 @@ pub(crate) fn no_access() {
 
 /// What a program does that is not permitted, and the fault that the launcher
 /// must get. The place in the list is the number for `Role::Fail`.
-const FAULTS: [(&str, Fault); 16] = [
+const FAULTS: [(&str, Fault); 18] = [
     ("read from the address 0", Fault::Read),
     ("write to an address without memory", Fault::Write),
     ("write to its code", Fault::Write),
@@ -62,6 +78,8 @@ const FAULTS: [(&str, Fault); 16] = [
     ("use the large registers", Fault::Instruction(6)),
     ("change the memory map", Fault::Instruction(13)),
     ("fill its stack", Fault::Write),
+    ("write to memory that it removed", Fault::Write),
+    ("stop after each instruction", Fault::Instruction(1)),
 ];
 
 pub(crate) fn faults() {

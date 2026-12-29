@@ -70,4 +70,4 @@ pub const SHARED_NUMBER: u64 = 0x5061_6765_7320_3432;
 
 /// The number for `Role::Fail` that selects a stack at an address that cannot
 /// exist, and then does a kernel call.
-pub const BAD_STACK: u32 = 16;
+pub const BAD_STACK: u32 = 100;
