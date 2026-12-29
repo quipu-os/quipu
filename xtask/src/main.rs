@@ -4,22 +4,27 @@
 //!
 //! Start a task with `cargo xtask <task>`.
 
-mod deps;
-
-use core::error::Error;
 use std::env;
 use std::fs;
-use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
+
+use xtask::{Result, deps, repository};
 
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  deps    check that each external crate has a reason in docs/dependencies.md";
+  test [NAME]    start the system in QEMU and check it, or only the tests with
+                 NAME in their name
+  deps           check that each external crate has a reason in
+                 docs/dependencies.md";
 
 fn main() -> ExitCode {
-    let result = match env::args().nth(1).as_deref() {
-        Some("deps") => check_deps(),
+    let words: Vec<String> = env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let result = match words.as_slice() {
+        ["test"] => test(None),
+        ["test", name] => test(Some(name)),
+        ["deps"] => check_deps(),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -31,10 +36,24 @@ fn main() -> ExitCode {
     }
 }
 
-fn check_deps() -> Result<(), Box<dyn Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let lock = fs::read_to_string(root.join("Cargo.lock"))?;
-    let document = fs::read_to_string(root.join("docs/dependencies.md"))?;
+fn test(name: Option<&str>) -> Result<()> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(repository())
+        .args(["test", "--locked", "--package", "xtask", "--test", "system"])
+        .args(["--", "--ignored"])
+        .args(name)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("a test of the system failed".into())
+    }
+}
+
+fn check_deps() -> Result<()> {
+    let lock = fs::read_to_string(repository().join("Cargo.lock"))?;
+    let document = fs::read_to_string(repository().join("docs/dependencies.md"))?;
     let missing = deps::without_reason(&lock, &document);
     if missing.is_empty() {
         return Ok(());

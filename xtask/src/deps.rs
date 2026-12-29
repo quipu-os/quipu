@@ -6,7 +6,8 @@
 ///
 /// `lock` is the text of `Cargo.lock`. `document` is Markdown with one table
 /// row for each crate: the name, then the reason.
-pub(crate) fn without_reason<'lock>(lock: &'lock str, document: &str) -> Vec<&'lock str> {
+#[must_use]
+pub fn without_reason<'lock>(lock: &'lock str, document: &str) -> Vec<&'lock str> {
     lock.split("[[package]]")
         .filter(|package| field(package, "source").is_some())
         .filter_map(|package| field(package, "name"))

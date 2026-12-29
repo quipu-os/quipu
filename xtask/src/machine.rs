@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The virtual machine in which Quipu runs.
+
+use std::path::Path;
+use std::process::Command;
+
+use crate::Result;
+
+/// The program that starts the bootloader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Firmware {
+    /// UEFI, as on a real PC of today.
+    Uefi,
+    /// BIOS, as on an old PC.
+    Bios,
+}
+
+/// The files of UEFI: the place on Arch, on Debian and Ubuntu, and on Fedora.
+const UEFI_FILES: [&str; 3] = [
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+    "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+];
+
+/// Returns the command that starts QEMU with the virtual machine of the
+/// specification. The caller adds the window and the serial port.
+///
+/// # Errors
+///
+/// Returns an error when this computer has no UEFI firmware for QEMU.
+pub fn command(firmware: Firmware, image: &Path, disk: &Path) -> Result<Command> {
+    let mut qemu = Command::new("qemu-system-x86_64");
+    qemu.args(["-machine", "q35", "-smp", "1", "-m", "256M"]);
+    // KVM is much faster. Without it, QEMU calculates each instruction.
+    qemu.args(["-accel", "kvm", "-accel", "tcg", "-cpu", "max"]);
+    qemu.args(["-nodefaults", "-no-reboot", "-vga", "std"]);
+    if firmware == Firmware::Uefi {
+        let file = UEFI_FILES
+            .iter()
+            .find(|file| Path::new(file).exists())
+            .ok_or("no UEFI firmware for QEMU: install the package edk2-ovmf or ovmf")?;
+        qemu.args([
+            "-drive",
+            &format!("if=pflash,format=raw,readonly=on,file={file}"),
+        ]);
+    }
+    // The start image is not a virtio disk, so that the only virtio disk is
+    // the one with the store. The firmware cannot change the image.
+    qemu.args(["-drive", &drive("start", image, "snapshot=on")?]);
+    qemu.args(["-device", "ide-hd,drive=start,bootindex=0"]);
+    let _ = disk;
+    Ok(qemu)
+}
+
+fn drive(name: &str, file: &Path, options: &str) -> Result<String> {
+    let file = file.to_str().ok_or("the path of a disk is not UTF-8")?;
+    // QEMU uses two commas for a comma in a path.
+    let file = file.replace(',', ",,");
+    Ok(format!(
+        "if=none,id={name},format=raw,{options},file={file}"
+    ))
+}
