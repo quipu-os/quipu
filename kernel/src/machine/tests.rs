@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The tests of the test kernel. They check rules that a user cannot see from
+//! outside. `xtask/tests/system.rs` starts them and reads their results.
+
+use core::arch::asm;
+use core::hint::black_box;
+
+use super::memory::Memory;
+use super::processor::{address, map_address, pointer};
+use super::serial::log;
+use super::{limine, processor, stop_with_error};
+
+/// The test that this start does.
+#[derive(Clone, Copy)]
+pub(super) enum Test {
+    BadInstruction,
+    LongStack,
+    Map,
+    NewPages,
+    Panic,
+    RunData,
+    WriteCode,
+    WriteConstant,
+}
+
+impl Test {
+    /// Reads the name of the test from the command line.
+    pub(super) fn selected() -> Self {
+        // SAFETY: The text is not used after this function.
+        let line = unsafe { limine::command_line() }.unwrap_or("");
+        match line.trim_start_matches("test=") {
+            "bad-instruction" => Self::BadInstruction,
+            "long-stack" => Self::LongStack,
+            "map" => Self::Map,
+            "new-pages" => Self::NewPages,
+            "panic" => Self::Panic,
+            "run-data" => Self::RunData,
+            "write-code" => Self::WriteCode,
+            "write-constant" => Self::WriteConstant,
+            _ => stop_with_error(format_args!("there is no test with the name {line:?}")),
+        }
+    }
+}
+
+static CONSTANT: u64 = 1;
+static mut DATA: [u8; 16] = [0xc3; 16]; // The instruction `ret`
+
+/// Does the test and stops. A test without a kernel error writes "TEST PASSED".
+#[expect(clippy::panic, reason = "a test checks the panic")]
+pub(super) fn run(test: Test, memory: Memory) -> ! {
+    match test {
+        Test::BadInstruction => {
+            // SAFETY: `ud2` has only one effect: the processor calls the error
+            // handler, which does not return.
+            unsafe { asm!("ud2", options(nomem, nostack)) }
+        }
+        Test::LongStack => {
+            let depth = fill_stack(1);
+            log!("the stack has no end: {depth}");
+        }
+        Test::Map => check_map(&memory),
+        Test::NewPages => check_new_pages(memory),
+        Test::Panic => panic!("the test asked for a panic"),
+        Test::RunData => {
+            // SAFETY: The data is the instruction `ret`. If the processor runs
+            // it, the test continues and then fails.
+            unsafe { asm!("call {}", in(reg) &raw const DATA) }
+            stop_with_error(format_args!("the processor ran data"));
+        }
+        Test::WriteCode => {
+            let code: *mut u8 = pointer(address(&raw const super::memory::code_start));
+            write_and_fail(code);
+        }
+        Test::WriteConstant => write_and_fail((&raw const CONSTANT).cast_mut().cast()),
+    }
+    log!("TEST PASSED");
+    processor::stop()
+}
+
+fn write_and_fail(place: *mut u8) {
+    // SAFETY: The kernel can read its code and its constants.
+    let value = unsafe { place.read_volatile() };
+    // SAFETY: The value does not change, so the kernel stays correct if the
+    // processor permits the write.
+    unsafe { place.write_volatile(value) }
+    stop_with_error(format_args!("the processor permitted the write"));
+}
+
+/// Calls itself until the stack is full.
+#[expect(
+    unconditional_recursion,
+    reason = "the test needs a stack without an end"
+)]
+fn fill_stack(depth: u64) -> u64 {
+    let place = black_box([depth; 16]);
+    let deeper = fill_stack(depth.wrapping_add(1));
+    place
+        .iter()
+        .fold(deeper, |sum, part| sum.wrapping_add(*part))
+}
+
+/// Takes all pages. Each one must contain only zeros. The test then fills it,
+/// so a page that has two users does not contain zeros the second time.
+fn check_new_pages(mut memory: Memory) {
+    let expected = memory.free_bytes() / 4096;
+    let mut count = 0_u64;
+    while let Some(page) = memory.new_page() {
+        for index in 0..512 {
+            // SAFETY: The page has 512 numbers.
+            let number = unsafe { page.add(index) };
+            // SAFETY: Only this test uses the page.
+            if unsafe { number.read_volatile() } != 0 {
+                stop_with_error(format_args!("page {count} contains old data"));
+            }
+            // SAFETY: Only this test uses the page.
+            unsafe { number.write_volatile(u64::MAX) }
+        }
+        count = count.saturating_add(1);
+    }
+    if count != expected || count < 50_000 {
+        stop_with_error(format_args!("{count} pages, and not {expected}"));
+    }
+}
+
+/// One page in the memory map of the processor.
+struct Mapped {
+    physical: u64,
+    write: bool,
+    run: bool,
+}
+
+/// Reads the map in the same way as the processor, without the code that made
+/// it. No physical page can permit write at one address and run at one address.
+fn check_map(memory: &Memory) {
+    let (mut pages, mut write, mut run) = (0_u64, 0_u64, 0_u64);
+    each_page(memory, |page| {
+        pages = pages.saturating_add(1);
+        write = write.saturating_add(page.write.into());
+        run = run.saturating_add(page.run.into());
+        if !page.run {
+            return;
+        }
+        each_page(memory, |other| {
+            if other.write && other.physical == page.physical {
+                stop_with_error(format_args!("write and run: {:#x}", page.physical));
+            }
+        });
+    });
+    log!("{pages} pages, {write} permit write, {run} permit run");
+    // The test must see the real map: 256 MiB have about 60,000 pages.
+    if pages < 50_000 || run == 0 || write == 0 {
+        stop_with_error(format_args!("the test did not see the full map"));
+    }
+}
+
+fn each_page(memory: &Memory, mut use_page: impl FnMut(Mapped)) {
+    walk(memory, map_address(), 4, true, true, &mut use_page);
+}
+
+fn walk(
+    memory: &Memory,
+    table: u64,
+    level: u8,
+    write: bool,
+    run: bool,
+    use_page: &mut impl FnMut(Mapped),
+) {
+    for index in 0..512_u64 {
+        let place = table.wrapping_add(index.wrapping_mul(8));
+        // SAFETY: The processor uses this table now, and nothing changes it.
+        let entry = unsafe { memory.at::<u64>(place).read_volatile() };
+        if entry & 1 == 0 {
+            continue;
+        }
+        let write = write && entry & 2 != 0;
+        let run = run && entry >> 63 == 0;
+        let physical = entry & 0x000f_ffff_ffff_f000;
+        // On the levels in the middle, bit 7 makes one large page.
+        if level > 1 && entry & 0x80 != 0 {
+            stop_with_error(format_args!("a large page at {physical:#x}"));
+        }
+        if level == 1 {
+            use_page(Mapped {
+                physical,
+                write,
+                run,
+            });
+        } else {
+            walk(
+                memory,
+                physical,
+                level.saturating_sub(1),
+                write,
+                run,
+                use_page,
+            );
+        }
+    }
+}

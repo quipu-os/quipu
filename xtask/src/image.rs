@@ -5,7 +5,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
@@ -20,21 +20,37 @@ const PARTITION_SECTORS: &str = "96256";
 
 /// Builds the kernel and writes the start image to `image`.
 ///
+/// With a `test`, the image contains the test kernel, which does this one test
+/// after its start. `kernel/src/machine/tests.rs` has the names of the tests.
+///
 /// # Errors
 ///
 /// Returns an error when a build step fails, or when the checksum of Limine is
 /// wrong.
-pub fn build(image: &Path) -> Result<()> {
+pub fn build(image: &Path, test: Option<&str>) -> Result<()> {
     let _one_build = BUILD.lock().unwrap_or_else(PoisonError::into_inner);
     let limine = limine::files(&repository().join("target/limine"))?;
-    let kernel = build_kernel()?;
+    let kernel = build_kernel(test.is_some())?;
 
     let files = image.with_extension("files");
     fs::create_dir_all(&files)?;
     let configuration = files.join("limine.conf");
+    let command_line = test.map_or(String::new(), |test| format!("test={test}"));
+    // Old data in the memory shows an error that zeros would hide.
+    let old_data = if test.is_some() { "yes" } else { "no" };
     fs::write(
         &configuration,
-        "timeout: 0\nquiet: yes\n\n/Quipu OS\n    protocol: limine\n    path: boot():/kernel\n",
+        format!(
+            "timeout: 0
+quiet: yes
+randomise_memory: {old_data}
+
+/Quipu OS
+    protocol: limine
+    path: boot():/kernel
+    cmdline: {command_line}
+"
+        ),
     )?;
 
     let _ = fs::remove_file(image);
@@ -72,7 +88,7 @@ pub fn build(image: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build_kernel() -> Result<std::path::PathBuf> {
+fn build_kernel(test: bool) -> Result<PathBuf> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target = repository().join("target");
     output(
@@ -87,7 +103,8 @@ fn build_kernel() -> Result<std::path::PathBuf> {
                 "kernel",
             ])
             .args(["--target", "x86_64-unknown-none", "--target-dir"])
-            .arg(&target),
+            .arg(&target)
+            .args(test.then_some("--features=tests")),
     )?;
     Ok(target.join("x86_64-unknown-none/release/kernel"))
 }

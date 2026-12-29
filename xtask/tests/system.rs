@@ -33,11 +33,23 @@ struct System {
 }
 
 impl System {
-    fn start(name: &str, firmware: Firmware) -> Self {
+    /// Starts the normal start image.
+    fn start(firmware: Firmware) -> Self {
+        Self::start_image(firmware, None)
+    }
+
+    /// Starts an image with the test kernel, which does this one test.
+    fn start_test(test: &str) -> Self {
+        Self::start_image(Firmware::Bios, Some(test))
+    }
+
+    fn start_image(firmware: Firmware, test: Option<&str>) -> Self {
+        // The name of the thread is the name of the test.
+        let name = thread::current().name().unwrap().to_owned();
         let folder = repository().join("target/system-tests").join(name);
         fs::create_dir_all(&folder).unwrap();
         let image = folder.join("start.img");
-        image::build(&image).unwrap();
+        image::build(&image, test).unwrap();
         let store = folder.join("disk.img");
         disk::prepare(&store).unwrap();
         let mut qemu = machine::command(firmware, &image, &store)
@@ -67,7 +79,8 @@ impl System {
         }
     }
 
-    /// Waits for the next line of the log that contains `text`.
+    /// Waits for the next line of the log that contains `text`. A kernel error
+    /// before this line fails the test.
     fn wait_for(&mut self, text: &str) -> String {
         let start = Instant::now();
         loop {
@@ -79,6 +92,7 @@ impl System {
             if line.contains(text) {
                 return line;
             }
+            assert!(!line.contains("KERNEL ERROR"), "{}", self.log.join("\n"));
         }
     }
 }
@@ -94,7 +108,7 @@ impl Drop for System {
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn start_image_starts_the_kernel_with_uefi() {
-    let mut system = System::start("start-uefi", Firmware::Uefi);
+    let mut system = System::start(Firmware::Uefi);
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with UEFI");
 }
@@ -102,7 +116,75 @@ fn start_image_starts_the_kernel_with_uefi() {
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn start_image_starts_the_kernel_with_bios() {
-    let mut system = System::start("start-bios", Firmware::Bios);
+    let mut system = System::start(Firmware::Bios);
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with BIOS");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+#[should_panic(expected = "KERNEL ERROR")]
+fn kernel_error_fails_a_test_that_waits_for_a_different_line() {
+    let mut system = System::start_test("panic");
+    system.wait_for("this line never comes");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn panic_in_the_kernel_is_a_kernel_error() {
+    let mut system = System::start_test("panic");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("the test asked for a panic"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn instruction_that_does_not_exist_is_a_kernel_error() {
+    let mut system = System::start_test("bad-instruction");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("invalid instruction"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn stack_that_is_too_long_is_a_kernel_error() {
+    let mut system = System::start_test("long-stack");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("double fault"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn no_page_of_the_kernel_permits_write_and_run() {
+    System::start_test("map").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn new_page_contains_zeros_and_has_one_user() {
+    System::start_test("new-pages").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn write_to_the_code_of_the_kernel_is_a_kernel_error() {
+    let mut system = System::start_test("write-code");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("cannot write to 0xffffffff8"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn write_to_a_constant_of_the_kernel_is_a_kernel_error() {
+    let mut system = System::start_test("write-constant");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("cannot write to 0xffffffff8"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn data_that_runs_as_code_is_a_kernel_error() {
+    let mut system = System::start_test("run-data");
+    let error = system.wait_for("KERNEL ERROR");
+    assert!(error.contains("cannot run code at 0xffffffff8"), "{error}");
 }

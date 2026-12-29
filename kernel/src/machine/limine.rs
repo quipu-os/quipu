@@ -9,6 +9,7 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char};
+use core::ops::Range;
 use core::ptr;
 
 use super::StartError;
@@ -95,6 +96,33 @@ struct FirmwareType {
     number: u64,
 }
 
+#[repr(C)]
+struct DirectMap {
+    revision: u64,
+    offset: u64,
+}
+
+#[repr(C)]
+struct KernelAddress {
+    revision: u64,
+    physical: u64,
+    virtual_address: u64,
+}
+
+#[repr(C)]
+struct MemoryList {
+    revision: u64,
+    count: u64,
+    entries: *const *const MemoryEntry,
+}
+
+#[repr(C)]
+struct MemoryEntry {
+    start: u64,
+    length: u64,
+    kind: u64,
+}
+
 #[used]
 #[unsafe(link_section = ".requests")]
 static LOADER: Request<Loader> = Request::new(0xf550_38d8_e2a1_202f, 0x2794_26fc_f5f5_9740);
@@ -102,6 +130,46 @@ static LOADER: Request<Loader> = Request::new(0xf550_38d8_e2a1_202f, 0x2794_26fc
 #[used]
 #[unsafe(link_section = ".requests")]
 static FIRMWARE: Request<FirmwareType> = Request::new(0x8c2f_75d9_0bef_28a8, 0x7045_a468_8eac_00c3);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static DIRECT_MAP: Request<DirectMap> = Request::new(0x48dc_f1cb_8ad2_b852, 0x6398_4e95_9a98_244b);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static KERNEL_ADDRESS: Request<KernelAddress> =
+    Request::new(0x71ba_7686_3cc5_5f63, 0xb264_4a48_c516_a487);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MEMORY: Request<MemoryList> = Request::new(0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62);
+
+#[cfg(feature = "tests")]
+#[repr(C)]
+struct CommandLine {
+    revision: u64,
+    text: *const c_char,
+}
+
+#[cfg(feature = "tests")]
+#[used]
+#[unsafe(link_section = ".requests")]
+static COMMAND_LINE: Request<CommandLine> =
+    Request::new(0x4b16_1536_e598_651e, 0xb390_ad4a_2f1f_303a);
+
+/// Returns the command line of the kernel.
+///
+/// # Safety
+///
+/// The text is in memory that the kernel uses again after the start. The
+/// caller must not keep it until then.
+#[cfg(feature = "tests")]
+pub(super) unsafe fn command_line<'start>() -> Option<&'start str> {
+    // SAFETY: The caller has the same duty.
+    let line = unsafe { COMMAND_LINE.answer() }?;
+    // SAFETY: Limine gives a text that ends with a zero.
+    unsafe { CStr::from_ptr(line.text) }.to_str().ok()
+}
 
 /// Checks that Limine supports the protocol of the kernel. Without this, the
 /// answers can have a different meaning.
@@ -137,4 +205,64 @@ pub(super) fn log_loader() -> Result<(), StartError> {
         version.to_str().unwrap_or("?")
     );
     Ok(())
+}
+
+/// Returns the distance between a physical address and the virtual address at
+/// which the kernel can use it.
+pub(super) fn direct_map_offset() -> Result<u64, StartError> {
+    // SAFETY: The reference ends with this function.
+    let answer = unsafe { DIRECT_MAP.answer() };
+    answer
+        .map(|answer| answer.offset)
+        .ok_or(StartError::NoAnswer("direct map"))
+}
+
+/// Returns the distance between a virtual address in the kernel file and its
+/// physical address.
+pub(super) fn kernel_offset() -> Result<u64, StartError> {
+    // SAFETY: The reference ends with this function.
+    let answer = unsafe { KERNEL_ADDRESS.answer() };
+    answer
+        .map(|answer| answer.virtual_address.wrapping_sub(answer.physical))
+        .ok_or(StartError::NoAnswer("kernel address"))
+}
+
+/// Physical memory that the kernel can use. It starts and ends at a page.
+pub(super) struct MemoryPart {
+    pub(super) range: Range<u64>,
+    /// The part now contains the answers of Limine, and the memory map that the
+    /// processor uses. It is free when the kernel does not need them any more.
+    pub(super) free_later: bool,
+}
+
+/// Returns each part of the memory that the kernel can use.
+///
+/// # Safety
+///
+/// The list is in memory that is free later. The caller must not use the
+/// iterator after the kernel took a page from this memory.
+pub(super) unsafe fn memory<'start>()
+-> Result<impl Iterator<Item = MemoryPart> + Clone + 'start, StartError> {
+    // SAFETY: The caller has the same duty.
+    let list: &'start MemoryList =
+        unsafe { MEMORY.answer() }.ok_or(StartError::NoAnswer("memory"))?;
+    let count = usize::try_from(list.count).unwrap_or(0);
+    Ok((0..count).filter_map(|index| {
+        // SAFETY: The list has `count` entries.
+        let entry = unsafe { list.entries.add(index) };
+        // SAFETY: Limine wrote the address of each entry.
+        let entry = unsafe { entry.read() };
+        // SAFETY: The address points to a correct entry.
+        let entry = unsafe { entry.read() };
+        let free_later = match entry.kind {
+            0 => false,
+            5 => true,
+            _ => return None,
+        };
+        let end = entry.start.saturating_add(entry.length);
+        Some(MemoryPart {
+            range: entry.start..end,
+            free_later,
+        })
+    }))
 }
