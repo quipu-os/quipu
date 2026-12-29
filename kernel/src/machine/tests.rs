@@ -6,28 +6,34 @@
 use core::arch::asm;
 use core::hint::black_box;
 
+use kernel_logic::clock::SECOND;
+
 use super::memory::Memory;
 use super::processor::{address, map_address, pointer};
 use super::serial::log;
-use super::{limine, processor, stop_with_error};
+use super::timer::{self, Timer};
+use super::{clock, limine, processor, stop_with_error};
 
 /// The test that this start does.
 #[derive(Clone, Copy)]
-pub(super) enum Test {
+enum Test {
     BadInstruction,
     LongStack,
     Map,
     NewPages,
     Panic,
     RunData,
+    Time,
+    Timer,
     WriteCode,
     WriteConstant,
 }
 
 impl Test {
     /// Reads the name of the test from the command line.
-    pub(super) fn selected() -> Self {
-        // SAFETY: The text is not used after this function.
+    fn selected() -> Self {
+        // SAFETY: No code took a page yet, and the text is not used after this
+        // function.
         let line = unsafe { limine::command_line() }.unwrap_or("");
         match line.trim_start_matches("test=") {
             "bad-instruction" => Self::BadInstruction,
@@ -36,6 +42,8 @@ impl Test {
             "new-pages" => Self::NewPages,
             "panic" => Self::Panic,
             "run-data" => Self::RunData,
+            "time" => Self::Time,
+            "timer" => Self::Timer,
             "write-code" => Self::WriteCode,
             "write-constant" => Self::WriteConstant,
             _ => stop_with_error(format_args!("there is no test with the name {line:?}")),
@@ -46,10 +54,10 @@ impl Test {
 static CONSTANT: u64 = 1;
 static mut DATA: [u8; 16] = [0xc3; 16]; // The instruction `ret`
 
-/// Does the test and stops. A test without a kernel error writes "TEST PASSED".
+/// Does one test and stops. A test without a kernel error writes "TEST PASSED".
 #[expect(clippy::panic, reason = "a test checks the panic")]
-pub(super) fn run(test: Test, memory: Memory) -> ! {
-    match test {
+pub(super) fn run(memory: Memory, timer: &Timer) -> ! {
+    match Test::selected() {
         Test::BadInstruction => {
             // SAFETY: `ud2` has only one effect: the processor calls the error
             // handler, which does not return.
@@ -68,6 +76,12 @@ pub(super) fn run(test: Test, memory: Memory) -> ! {
             unsafe { asm!("call {}", in(reg) &raw const DATA) }
             stop_with_error(format_args!("the processor ran data"));
         }
+        Test::Time => {
+            log!("2 seconds start");
+            timer.wait_until(clock::now().saturating_add(2 * SECOND));
+            log!("2 seconds end");
+        }
+        Test::Timer => check_timer(timer),
         Test::WriteCode => {
             let code: *mut u8 = pointer(address(&raw const super::memory::code_start));
             write_and_fail(code);
@@ -85,6 +99,29 @@ fn write_and_fail(place: *mut u8) {
     // processor permits the write.
     unsafe { place.write_volatile(value) }
     stop_with_error(format_args!("the processor permitted the write"));
+}
+
+/// Waits for the timer in a loop that does not stop the processor. Only an
+/// interrupt can end this loop.
+fn check_timer(timer: &Timer) {
+    for time in [1_000_000, 5_000_000, 20_000_000] {
+        let before = timer::interrupts();
+        let start = clock::now();
+        timer.set(time);
+        // SAFETY: The kernel has code for each interrupt.
+        unsafe { asm!("sti", options(nomem, nostack)) }
+        while timer::interrupts() == before {}
+        // SAFETY: Without interrupts, the kernel works as before.
+        unsafe { asm!("cli", options(nomem, nostack)) }
+        let real = clock::now().saturating_sub(start);
+        log!("asked for {time} ns, interrupt after {real} ns");
+        // The computer can stop the virtual machine for some time. Then the
+        // interrupt is late, or the measured speed of the timer is too low and
+        // the interrupt is early.
+        if real < time / 2 || real > time.saturating_add(SECOND) {
+            stop_with_error(format_args!("the timer is wrong"));
+        }
+    }
 }
 
 /// Calls itself until the stack is full.

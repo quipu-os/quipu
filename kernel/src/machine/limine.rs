@@ -97,6 +97,12 @@ struct FirmwareType {
 }
 
 #[repr(C)]
+struct CounterFrequency {
+    revision: u64,
+    counts_in_second: u64,
+}
+
+#[repr(C)]
 struct DirectMap {
     revision: u64,
     offset: u64,
@@ -130,6 +136,11 @@ static LOADER: Request<Loader> = Request::new(0xf550_38d8_e2a1_202f, 0x2794_26fc
 #[used]
 #[unsafe(link_section = ".requests")]
 static FIRMWARE: Request<FirmwareType> = Request::new(0x8c2f_75d9_0bef_28a8, 0x7045_a468_8eac_00c3);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static COUNTER_FREQUENCY: Request<CounterFrequency> =
+    Request::new(0x10f2_ee1d_87d1_95e4, 0xf747_a2b7_8f6d_db31);
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -205,6 +216,15 @@ pub(super) fn log_loader() -> Result<(), StartError> {
         version.to_str().unwrap_or("?")
     );
     Ok(())
+}
+
+/// Returns how far the counter of the processor counts in one second.
+pub(super) fn counter_frequency() -> Result<u64, StartError> {
+    // SAFETY: The reference ends with this function.
+    let answer = unsafe { COUNTER_FREQUENCY.answer() };
+    answer
+        .map(|answer| answer.counts_in_second)
+        .ok_or(StartError::NoAnswer("counter frequency"))
 }
 
 /// Returns the distance between a physical address and the virtual address at

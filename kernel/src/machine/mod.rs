@@ -7,6 +7,7 @@
     reason = "the kernel controls the processor, the memory and the devices"
 )]
 
+mod clock;
 mod interrupts;
 mod limine;
 mod memory;
@@ -14,9 +15,9 @@ mod processor;
 mod serial;
 #[cfg(feature = "tests")]
 mod tests;
+mod timer;
 
 use core::arch::naked_asm;
-use core::convert::Infallible;
 use core::fmt::{Arguments, Display, Formatter, Result as FormatResult};
 use core::panic::PanicInfo;
 
@@ -25,6 +26,9 @@ use kernel_logic::pages::AddError;
 
 use memory::Memory;
 use serial::log;
+#[cfg(feature = "tests")]
+use tests::run as after_start;
+use timer::Timer;
 
 /// The kernel cannot start.
 enum StartError {
@@ -34,6 +38,10 @@ enum StartError {
     NoAnswer(&'static str),
     /// The machine has less memory than the kernel needs for itself.
     NoMemory,
+    /// The clock of the machine gives no date.
+    NoDate,
+    /// The processor does not have a function that the kernel needs.
+    OldProcessor(&'static str),
     /// Two parts of the memory of the machine are at the same address.
     MemoryList(AddError),
     /// The memory map of the kernel cannot have one of its pages.
@@ -57,6 +65,8 @@ impl Display for StartError {
         match self {
             Self::OldLimine => formatter.write_str("this version of Limine is too old"),
             Self::NoAnswer(request) => write!(formatter, "Limine gave no answer: {request}"),
+            Self::NoDate => formatter.write_str("the clock of the machine gives no date"),
+            Self::OldProcessor(function) => write!(formatter, "the processor has no {function}"),
             Self::NoMemory => formatter.write_str("the machine has too little memory"),
             Self::MemoryList(error) => write!(formatter, "the list of memory is wrong: {error:?}"),
             Self::MemoryMap(error) => write!(formatter, "the memory map is wrong: {error:?}"),
@@ -79,23 +89,30 @@ extern "C" fn kernel_start() -> ! {
 
 extern "C" fn run() -> ! {
     serial::start();
-    log!("Quipu OS {}", env!("CARGO_PKG_VERSION"));
     match start() {
+        Ok((memory, timer)) => after_start(memory, &timer),
         Err(error) => stop_with_error(format_args!("{error}")),
     }
 }
 
-fn start() -> Result<Infallible, StartError> {
+/// Takes the control of the machine from Limine.
+fn start() -> Result<(Memory, Timer), StartError> {
     interrupts::start();
     limine::check()?;
+    clock::start()?;
+    log!("Quipu OS {}", env!("CARGO_PKG_VERSION"));
     limine::log_loader()?;
-    #[cfg(feature = "tests")]
-    let test = tests::Test::selected();
+    clock::log_date()?;
     let memory = Memory::start()?;
     log!("memory: {} KiB are free", memory.free_bytes() / 1024);
-    #[cfg(feature = "tests")]
-    tests::run(test, memory);
-    #[cfg(not(feature = "tests"))]
+    let timer = Timer::start()?;
+    log!("the kernel is ready");
+    Ok((memory, timer))
+}
+
+/// There is no program to start yet.
+#[cfg(not(feature = "tests"))]
+fn after_start(_: Memory, _: &Timer) -> ! {
     processor::stop()
 }
 

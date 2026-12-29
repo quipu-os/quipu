@@ -3,6 +3,7 @@
 //! Single instructions of the processor.
 
 use core::arch::asm;
+use core::arch::x86_64::_rdtsc;
 use core::ptr;
 
 use kernel_logic::pages::Page;
@@ -42,6 +43,48 @@ pub(super) fn stop() -> ! {
     }
 }
 
+/// Reads the counter of the processor (TSC). It counts with one fixed speed.
+pub(super) fn counter() -> u64 {
+    // SAFETY: Each processor with 64 bits has this instruction.
+    unsafe { _rdtsc() }
+}
+
+/// Reads a register of the processor (MSR).
+///
+/// # Safety
+///
+/// The processor must have this register.
+pub(super) unsafe fn read_register(number: u32) -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: The caller promises that the register exists.
+    unsafe {
+        asm!("rdmsr", in("ecx") number, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// Writes a register of the processor (MSR).
+///
+/// # Safety
+///
+/// The processor must have this register and permit this value, and the effect
+/// must not break other code of the kernel.
+pub(super) unsafe fn write_register(number: u32, value: u64) {
+    let [low, high] = [value & 0xffff_ffff, value >> 32];
+    // SAFETY: The caller promises that the value is correct.
+    unsafe {
+        asm!("wrmsr", in("ecx") number, in("rax") low, in("rdx") high, options(nostack, preserves_flags));
+    }
+}
+
+/// Permits interrupts, waits for one, and then forbids them again. An
+/// interrupt that comes before the wait also ends it.
+pub(super) fn wait_for_interrupt() {
+    // SAFETY: The kernel has code for each interrupt. The processor permits the
+    // first interrupt only after the instruction that follows `sti`.
+    unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
+}
+
 /// Returns the address that the last page fault tried to use.
 pub(super) fn page_fault_address() -> u64 {
     let address;
@@ -62,6 +105,7 @@ pub(super) fn address<T>(pointer: *const T) -> u64 {
 /// Returns the pointer to an address.
 #[expect(
     clippy::as_conversions,
+    clippy::cast_possible_truncation,
     reason = "an address of this processor has 64 bits"
 )]
 pub(super) fn pointer<T>(address: u64) -> *mut T {

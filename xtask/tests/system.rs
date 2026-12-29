@@ -22,7 +22,7 @@ use xtask::machine::{self, Firmware};
 use xtask::{disk, image, repository};
 
 /// Without KVM, the firmware alone can need more than 10 s.
-const TIME_LIMIT: Duration = Duration::from_secs(12);
+const TIME_LIMIT: Duration = Duration::from_secs(120);
 
 /// One virtual machine that runs. It stops at the end of the test.
 struct System {
@@ -35,15 +35,15 @@ struct System {
 impl System {
     /// Starts the normal start image.
     fn start(firmware: Firmware) -> Self {
-        Self::start_image(firmware, None)
+        Self::start_image(firmware, None, &[])
     }
 
     /// Starts an image with the test kernel, which does this one test.
     fn start_test(test: &str) -> Self {
-        Self::start_image(Firmware::Bios, Some(test))
+        Self::start_image(Firmware::Bios, Some(test), &[])
     }
 
-    fn start_image(firmware: Firmware, test: Option<&str>) -> Self {
+    fn start_image(firmware: Firmware, test: Option<&str>, options: &[&str]) -> Self {
         // The name of the thread is the name of the test.
         let name = thread::current().name().unwrap().to_owned();
         let folder = repository().join("target/system-tests").join(name);
@@ -55,6 +55,7 @@ impl System {
         let mut qemu = machine::command(firmware, &image, &store)
             .unwrap()
             .args(["-display", "none", "-serial", "stdio"])
+            .args(options)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -111,6 +112,7 @@ fn start_image_starts_the_kernel_with_uefi() {
     let mut system = System::start(Firmware::Uefi);
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with UEFI");
+    system.wait_for("the kernel is ready");
 }
 
 #[test]
@@ -119,6 +121,7 @@ fn start_image_starts_the_kernel_with_bios() {
     let mut system = System::start(Firmware::Bios);
     system.wait_for("Quipu OS 0.1.0");
     system.wait_for("started by Limine 12.12.0 with BIOS");
+    system.wait_for("the kernel is ready");
 }
 
 #[test]
@@ -187,4 +190,31 @@ fn data_that_runs_as_code_is_a_kernel_error() {
     let mut system = System::start_test("run-data");
     let error = system.wait_for("KERNEL ERROR");
     assert!(error.contains("cannot run code at 0xffffffff8"), "{error}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn kernel_reads_the_date_of_the_machine_as_utc() {
+    let date = ["-rtc", "base=2031-02-03T04:05:06"];
+    let mut system = System::start_image(Firmware::Bios, None, &date);
+    // The firmware and Limine need some seconds without KVM.
+    let line = system.wait_for("clock: 2031-02-03 04:05:");
+    assert!(line.ends_with(" UTC"), "{line}");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn time_of_the_kernel_is_as_fast_as_the_time_of_the_computer() {
+    let mut system = System::start_test("time");
+    system.wait_for("2 seconds start");
+    let start = Instant::now();
+    system.wait_for("2 seconds end");
+    let time = start.elapsed().as_secs_f64();
+    assert!((1.9..2.2).contains(&time), "{time} seconds");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn timer_interrupts_an_endless_loop() {
+    System::start_test("timer").wait_for("TEST PASSED");
 }

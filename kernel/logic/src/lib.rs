@@ -5,5 +5,6 @@
 
 #![no_std]
 
+pub mod clock;
 pub mod map;
 pub mod pages;

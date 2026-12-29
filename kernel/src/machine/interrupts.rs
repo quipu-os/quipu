@@ -9,10 +9,16 @@ use core::arch::{asm, naked_asm};
 use core::mem::size_of;
 
 use super::processor::{address, page_fault_address};
-use super::stop_with_error;
+use super::{stop_with_error, timer};
 
 /// The number of interrupts of the processor.
 const COUNT: usize = 256;
+
+/// The number of the interrupt from the timer. The processor uses the numbers
+/// below 32 for its errors.
+pub(super) const TIMER: u64 = 32;
+/// The number of an interrupt that the interrupt controller withdrew.
+pub(super) const NOTHING: u64 = 255;
 
 /// The places in `SEGMENTS`, as the processor counts them: in bytes.
 const KERNEL_CODE: u16 = 0x08;
@@ -239,6 +245,17 @@ extern "C" fn common() {
 }
 
 extern "C" fn interrupt(frame: &Frame) {
+    match frame.number {
+        TIMER => timer::interrupt(),
+        // The interrupt controller withdrew an interrupt. There is nothing to
+        // do, also no answer to the controller.
+        NOTHING => {}
+        _ => error(frame),
+    }
+}
+
+/// Writes the error of the processor to the log and stops the kernel.
+fn error(frame: &Frame) -> ! {
     let place = frame.instruction;
     if frame.number == 14 {
         let address = page_fault_address();
@@ -258,5 +275,5 @@ extern "C" fn interrupt(frame: &Frame) {
     stop_with_error(format_args!(
         "{name} (interrupt {}, error {:#x}) at the instruction {place:#x}",
         frame.number, frame.error
-    ));
+    ))
 }

@@ -4,6 +4,7 @@
 
 use core::fmt::{Arguments, Result, Write};
 
+use super::clock;
 use super::processor::{read_port, write_port};
 
 /// The first port of the serial device (type 16550).
@@ -14,8 +15,10 @@ const LINE: u16 = DATA + 3;
 const MODEM: u16 = DATA + 4;
 const STATUS: u16 = DATA + 5;
 
-/// In `STATUS`: the device can take the next byte.
-const CAN_WRITE: u8 = 1 << 5;
+/// In `STATUS`: the device sent all bytes that it had.
+const EMPTY: u8 = 1 << 5;
+/// The number of bytes that an empty device can take.
+const FIFO_SIZE: usize = 16;
 
 /// The serial port. It has no data in memory, so an error handler can use it
 /// also when it interrupts a different write.
@@ -23,12 +26,14 @@ struct Serial;
 
 impl Write for Serial {
     fn write_str(&mut self, text: &str) -> Result {
-        for byte in text.bytes() {
+        for part in text.as_bytes().chunks(FIFO_SIZE) {
             // SAFETY: A read of the status changes only error bits that the
             // kernel does not use.
-            while unsafe { read_port(STATUS) } & CAN_WRITE == 0 {}
-            // SAFETY: The device can take a byte now.
-            unsafe { write_port(DATA, byte) }
+            while unsafe { read_port(STATUS) } & EMPTY == 0 {}
+            for byte in part {
+                // SAFETY: The FIFO was empty, and it has a place for each byte.
+                unsafe { write_port(DATA, *byte) }
+            }
         }
         Ok(())
     }
@@ -53,10 +58,12 @@ pub(super) fn start() {
     }
 }
 
-/// Writes one line to the log. Use the macro `log!`.
+/// Writes one line to the log, with the time since the start. Use the macro `log!`.
 pub(super) fn write_line(text: Arguments) {
+    let microseconds = clock::now() / 1000;
+    let (seconds, rest) = (microseconds / 1_000_000, microseconds % 1_000_000);
     // The serial port gives no errors.
-    let _ = writeln!(Serial, "{text}");
+    let _ = writeln!(Serial, "[{seconds:3}.{rest:06}] {text}");
 }
 
 /// Writes one line to the log, with the same rules as `format!`.
