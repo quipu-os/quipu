@@ -707,7 +707,8 @@ fn add_change(
     versions: &[NewVersion],
 ) -> Result<Vec<ChangeItem>> {
     // First all old names go away. Thus an object can get the name that a
-    // different object had before.
+    // different object had before. A removed setting keeps its name, so that the same
+    // key is always the same object.
     for NewVersion { old, .. } in versions {
         if let Some(old) = old
             && old.kind != Kind::Setting
@@ -717,9 +718,7 @@ fn add_change(
     }
     let mut items = Vec::with_capacity(versions.len());
     for (number, NewVersion { old, new }) in (0..).zip(versions) {
-        // A removed setting keeps its name, so that the same key is always the same
-        // object.
-        if !new.removed || new.kind == Kind::Setting {
+        if !new.removed {
             let key = name_key(new.folder, &new.name);
             updates.insert(key, Some(object_value(new.object)));
         }

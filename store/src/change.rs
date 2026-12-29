@@ -105,7 +105,7 @@ impl Planned<'_> {
             && self
                 .old
                 .as_ref()
-                .is_none_or(|old| old.removed || old.folder != self.folder || old.name != self.name)
+                .is_none_or(|old| old.folder != self.folder || old.name != self.name)
     }
 }
 

@@ -14,6 +14,8 @@ use super::model::Model;
 use super::power::{CLEAN, Failure, fail};
 use super::random::Random;
 use super::{HOME, SETTINGS};
+use crate::tool::check::{check, header};
+use crate::tool::{u32_at, u64_at};
 
 /// An item of a change that owns its texts.
 #[derive(Clone, Debug)]
@@ -93,6 +95,8 @@ pub(crate) struct Counts {
     pub(crate) changes: usize,
     pub(crate) refused: usize,
     pub(crate) disk_full: usize,
+    /// Changes that used the last available block.
+    pub(crate) exact: usize,
     pub(crate) reads: usize,
     pub(crate) restarts: usize,
     /// Failures of the power or of a write, after which the change was not there.
@@ -106,6 +110,7 @@ impl Counts {
         self.changes += other.changes;
         self.refused += other.refused;
         self.disk_full += other.disk_full;
+        self.exact += other.exact;
         self.reads += other.reads;
         self.restarts += other.restarts;
         self.failures_before += other.failures_before;
@@ -157,20 +162,21 @@ impl World {
     pub(crate) fn almost_full(seed: u64) -> Self {
         let mut world = Self::new(seed);
         let run = world.start();
-        let blocks = 1 + world.random.below(4);
-        let mut number = 0;
-        while world.counts.disk_full == 0 {
-            // Different blocks, so that the versions do not share them.
-            number += 1;
-            let mut contents = vec![0; 100 * BLOCK_SIZE];
-            for (place, block) in contents.chunks_mut(BLOCK_SIZE).enumerate() {
-                block[..2].copy_from_slice(&[number, place as u8]);
+        let left = world.random.below(80);
+        for number in 0_usize.. {
+            // First large files, and then small ones.
+            let available = world.available();
+            if available <= left + 10 {
+                break;
             }
-            contents.truncate(if number < 8 {
-                contents.len()
-            } else {
-                blocks * BLOCK_SIZE
-            });
+            let size = if available > left + 300 { 100 } else { 1 };
+            // Different blocks, so that the versions do not share them.
+            let block = |place: usize| {
+                let mut block = [0; BLOCK_SIZE];
+                block[..8].copy_from_slice(&(number * 100 + place).to_le_bytes());
+                block
+            };
+            let contents = (0..size).flat_map(block).collect::<Vec<u8>>();
             let name = format!("full {number}");
             let (time, folder) = (world.time(), HOME);
             let item = Item::NewFile {
@@ -178,17 +184,21 @@ impl World {
                 name: &name,
                 contents: &contents,
             };
-            match world.store.change(run, time, &[item]) {
-                Ok(_) => drop(world.now.change(run, time, &[item]).unwrap()),
-                Err(error) => {
-                    assert_eq!(error, Error::DiskFull);
-                    world.counts.disk_full += 1;
-                }
-            }
+            // With small sizes, the pointers and the counters also need many blocks.
+            let Ok(change) = world.store.change(run, time, &[item]) else {
+                break;
+            };
+            assert_eq!(world.now.change(run, time, &[item]), Ok(change));
         }
         world.saved = world.now.clone();
         world.counts = Counts::default();
         world
+    }
+
+    /// The number of free blocks without the reserve.
+    fn available(&self) -> usize {
+        let header = header(self.store.disk());
+        u64_at(&header, 80) as usize - u32_at(&header, 136) as usize
     }
 
     fn time(&mut self) -> Time {
@@ -401,6 +411,7 @@ impl World {
         let (run, time) = (self.active_run(), self.time());
         let mut after = self.now.clone();
         let writes = self.store.disk().log.len();
+        let available = self.available();
         match (
             self.store.change(run, time, &items),
             after.change(run, time, &items),
@@ -410,6 +421,17 @@ impl World {
                 self.saved = after.clone();
                 self.now = after;
                 self.counts.changes += 1;
+                // The header has two copies.
+                let events = &self.store.disk().log[writes..];
+                let blocks = events
+                    .iter()
+                    .filter(|event| matches!(event, Event::Write(..)));
+                let blocks = blocks.count() - 2;
+                assert!(
+                    blocks <= available,
+                    "{blocks} of {available} available blocks"
+                );
+                self.counts.exact += usize::from(blocks == available);
                 return true;
             }
             (Err(Error::DiskFull), Ok(_)) => self.counts.disk_full += 1,
@@ -457,7 +479,7 @@ impl World {
     /// Checks that the store shows the same as the model, and checks each block.
     pub(crate) fn check(&mut self) {
         self.compare();
-        crate::tool::check::check(self.store.disk());
+        check(self.store.disk());
     }
 
     /// Makes a change that writes. Returns the model before the change, the disk

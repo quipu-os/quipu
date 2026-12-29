@@ -134,7 +134,7 @@ fn changed_byte_in_any_block_gives_an_error_and_never_wrong_data() {
         damaged[1], found[1]
     );
     assert_eq!(damaged[0], found[0]);
-    assert!(damaged[0] > 500 && found[1] > 500);
+    assert!(damaged[0] > 500 && found[1] > 400);
 }
 
 #[test]

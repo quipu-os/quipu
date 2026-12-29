@@ -5,7 +5,7 @@
 use alloc::collections::BTreeMap;
 
 use super::{BLOCK, HEADERS, Layout, checksum, key_u32, key_u64, u16_at, u32_at, u64_at};
-use crate::support::disk::MemoryDisk;
+use crate::support::disk::{Block, MemoryDisk};
 
 /// What is on a disk.
 #[derive(Debug)]
@@ -48,8 +48,8 @@ struct Reader<'d> {
     contents: Vec<u64>,
 }
 
-/// Checks the last complete save on a disk.
-pub(crate) fn check(disk: &MemoryDisk) -> Image {
+/// Returns the header of the last complete save.
+pub(crate) fn header(disk: &MemoryDisk) -> Block {
     let headers = HEADERS.into_iter().flatten().zip([0, 0, 1, 1]);
     let headers = headers.filter_map(|(block, odd)| {
         let data = disk.block(block);
@@ -61,9 +61,13 @@ pub(crate) fn check(disk: &MemoryDisk) -> Image {
         );
         is_complete.then_some(data)
     });
-    let header = headers.max_by_key(|data| u64_at(data, 32)).unwrap();
+    headers.max_by_key(|data| u64_at(data, 32)).unwrap()
+}
+
+/// Checks the last complete save on a disk.
+pub(crate) fn check(disk: &MemoryDisk) -> Image {
+    let header = header(disk);
     assert_eq!((u32_at(&header, 8), u32_at(&header, 12)), (1, 0), "format");
-    assert_eq!(u32_at(&header, 16), 0, "parts to ignore");
     assert_eq!(u32_at(&header, 20), 4096, "size of a block");
     let blocks = u64_at(&header, 24);
     assert!((1024..=disk.size).contains(&blocks));

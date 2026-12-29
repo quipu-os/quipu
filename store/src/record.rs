@@ -646,3 +646,27 @@ impl Read {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ChangeItem, Run, RunNumber};
+
+    /// The fields that only an undo writes.
+    #[test]
+    fn records_of_an_undo_stay_the_same() {
+        for (marks, kind) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+            let numbers = [if kind == 0 { 0 } else { 3 }, 5, 7, 11];
+            let numbers = numbers.map(u64::to_le_bytes).concat();
+            let start = [[marks, kind].as_slice(), &numbers, &[13; 12]].concat();
+            let value = [start.as_slice(), b"\x04undoundo 3"].concat();
+            assert_eq!(
+                Run::from_value(RunNumber(9), &value).unwrap().to_value(),
+                value
+            );
+        }
+        for answers in 0..8 {
+            let value = [[1; 16].as_slice(), &[answers]].concat();
+            assert_eq!(ChangeItem::from_value(&value).unwrap().to_value(), value);
+        }
+    }
+}

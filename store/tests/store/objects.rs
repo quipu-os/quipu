@@ -2,10 +2,12 @@
 
 //! Files, folders and settings, and their versions.
 
+use crate::support::disk::{Event, MemoryDisk};
 use crate::support::{
     HOME, SETTINGS, bytes, contents, new_file, new_folder, new_store, open_again, save, start,
 };
-use quipu_store::{Item, Kind, ObjectNumber, VersionNumber};
+use crate::tool::check::check;
+use quipu_store::{Item, Kind, ObjectNumber, Store, Time, VersionNumber};
 
 /// Sizes on each side of a limit: in the version, one block, 32 pointers in the
 /// version, and one or more pointer blocks.
@@ -197,4 +199,105 @@ fn setting_is_the_same_object_after_it_was_removed() {
     assert_eq!(store.find(SETTINGS, "format/width").unwrap(), Some(setting));
     assert_eq!(contents(&mut store, setting, 1).unwrap(), b"80");
     assert_eq!(contents(&mut store, setting, 3).unwrap(), b"100");
+}
+
+/// The number of blocks that a save wrote, without the two copies of the header.
+fn written(store: &mut Store<MemoryDisk>, work: impl FnOnce(&mut Store<MemoryDisk>)) -> usize {
+    let before = store.disk().log.len();
+    work(store);
+    let events = &store.disk().log[before..];
+    events
+        .iter()
+        .filter(|event| matches!(event, Event::Write(..)))
+        .count()
+        - 2
+}
+
+#[test]
+fn versions_share_equal_blocks() {
+    let mut store = new_store();
+    let run = start(&mut store, "edit");
+    let old = bytes(1, 400_000);
+    let file = new_file(&mut store, run, "a", &old);
+    let contents_of = |store: &Store<MemoryDisk>| check(store.disk()).contents.len();
+    let before = contents_of(&store);
+    let mut write = |base, contents: &[u8]| {
+        let base = VersionNumber(base);
+        save(
+            &mut store,
+            run,
+            Item::Contents {
+                object: file,
+                base,
+                contents,
+            },
+        )
+        .unwrap();
+        contents_of(&store)
+    };
+    // One changed byte needs one new block with data and one new pointer block.
+    let mut new = old.clone();
+    new[200_000] ^= 1;
+    assert_eq!(write(1, &new), before + 2);
+    // A new block at the start moves all others. Only the pointers are new.
+    let moved = [&[9; 4096], new.as_slice()].concat();
+    assert_eq!(write(2, &moved), before + 4);
+    // The same contents again need nothing.
+    assert_eq!(write(3, &moved), before + 4);
+}
+
+#[test]
+fn small_change_writes_few_blocks() {
+    let mut store = Store::open(MemoryDisk::new(4096)).unwrap();
+    let run = start(&mut store, "copy");
+    let names: Vec<_> = (0..1000).map(|number| format!("file {number}")).collect();
+    let new = |name| Item::NewFile {
+        folder: HOME,
+        name,
+        contents: b"",
+    };
+    let items: Vec<_> = names.iter().map(|name| new(name)).collect();
+    let change = store.change(run, Time(1), &items).unwrap();
+    for item in &change.items {
+        store.open_object(run, item.object, Time(2)).unwrap();
+    }
+    // The first save after the reads has all reads. The next one does not write
+    // them again.
+    let first = written(&mut store, |store| {
+        new_file(store, run, "b", b"");
+    });
+    let second = written(&mut store, |store| {
+        new_file(store, run, "c", b"");
+    });
+    assert!(first > 20, "{first} blocks");
+    // For each kind of record, the leaf, and also the nodes above. Then the
+    // counters.
+    assert!(second <= 9, "{second} blocks");
+}
+
+/// Most new records come after all others of their kind. The tree must not leave
+/// half of each node empty.
+#[test]
+fn tree_has_few_empty_places() {
+    let mut store = Store::open(MemoryDisk::new(4096)).unwrap();
+    let run = start(&mut store, "edit");
+    let file = new_file(&mut store, run, "a", b"");
+    for base in 1..2000 {
+        let contents = base.to_string();
+        let base = VersionNumber(base);
+        let item = Item::Contents {
+            object: file,
+            base,
+            contents: contents.as_bytes(),
+        };
+        save(&mut store, run, item).unwrap();
+    }
+    let image = check(store.disk());
+    let sizes = image
+        .records
+        .iter()
+        .map(|(key, value)| 4 + key.len() + value.len());
+    let used = sizes.sum::<usize>() * 100 / (image.nodes.len() * 4096);
+    println!("{used} percent of the tree is used");
+    assert!(used > 75, "{used} percent");
 }

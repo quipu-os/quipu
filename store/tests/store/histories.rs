@@ -65,4 +65,6 @@ fn store_agrees_with_the_model_on_a_full_disk() {
         world.counts
     });
     assert!(counts.disk_full > 3 * count && counts.changes > 3 * count);
+    // The store uses all blocks up to the reserve.
+    assert!(counts.exact > 0);
 }

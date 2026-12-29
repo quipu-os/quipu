@@ -16,6 +16,7 @@
 extern crate alloc;
 
 mod damage;
+mod forged;
 mod format;
 mod histories;
 mod images;

@@ -37,6 +37,15 @@ pub(crate) fn key(letter: &str, numbers: &[&[u8]]) -> Vec<u8> {
     [letter.as_bytes(), &numbers.concat()].concat()
 }
 
+/// Writes the two copies of a header with its checksum.
+pub(crate) fn set_header(disk: &mut MemoryDisk, save: u64, mut data: Vec<u8>) {
+    let sum = checksum(&data[..BLOCK - 4]);
+    data[BLOCK - 4..].copy_from_slice(&sum.to_le_bytes());
+    for block in HEADERS[save as usize % 2] {
+        disk.set(block, &data);
+    }
+}
+
 impl Writer {
     pub(crate) fn new(blocks: u64, layout: Layout) -> Self {
         let mut counters = vec![0; blocks as usize];
@@ -125,11 +134,8 @@ impl Writer {
             put(&number.to_le_bytes());
         }
         put(&index.concat());
-        data.resize(BLOCK - 4, 0);
-        data.extend(checksum(&data).to_le_bytes());
-        for block in HEADERS[numbers.save as usize % 2] {
-            self.disk.set(block, &data);
-        }
+        data.resize(BLOCK, 0);
+        set_header(&mut self.disk, numbers.save, data);
         self.disk
     }
 

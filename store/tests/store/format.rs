@@ -134,3 +134,36 @@ fn deep_tree_has_the_bytes_of_the_format() {
         check(store.disk());
     }
 }
+
+/// Many names go away in one change, so nodes and also full parts of the tree
+/// become empty.
+#[test]
+fn tree_shrinks_when_all_files_are_removed() {
+    let sizes = Sizes {
+        node: 512,
+        ..Sizes::default()
+    };
+    for count in 1..=80 {
+        let mut store = Store::open_with(MemoryDisk::new(1024), sizes).unwrap();
+        let run = start(&mut store, "copy");
+        let names: Vec<_> = (0..count)
+            .map(|i| format!("{i:03}{}", "x".repeat(80)))
+            .collect();
+        let new = |name| Item::NewFile {
+            folder: HOME,
+            name,
+            contents: b"",
+        };
+        let items: Vec<_> = names.iter().map(|name| new(name)).collect();
+        let change = store.change(run, Time(1), &items).unwrap();
+        let base = VersionNumber(1);
+        let items = change.items.iter().map(|item| Item::Remove {
+            object: item.object,
+            base,
+        });
+        let items: Vec<_> = items.collect();
+        store.change(run, Time(2), &items).unwrap();
+        check(store.disk());
+        assert_eq!(store.list(HOME).unwrap(), []);
+    }
+}

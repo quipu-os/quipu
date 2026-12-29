@@ -7,6 +7,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::blocks::{Blocks, Pointer};
@@ -244,7 +245,7 @@ impl Tree {
         blocks: &mut Blocks<D>,
         prefix: &[u8],
     ) -> Result<Option<(Key, Value)>> {
-        let is_before_end = |key: &[u8]| key <= prefix || key.starts_with(prefix);
+        let is_before_end = |key: &[u8]| key < prefix || key.starts_with(prefix);
         let mut pointer = self.root;
         loop {
             match &*self.load(blocks, pointer)? {
@@ -283,18 +284,18 @@ impl Tree {
         let updates: Vec<_> = updates.into_iter().collect();
         let Updated {
             mut node,
-            mut at_end,
+            mut last_key,
         } = self.updated(draft, self.root, &updates)?;
         loop {
             let nodes = match node {
                 // A root with one pointer is not necessary.
                 Node::Pointers(children) if children.len() < 2 => children,
-                _ => self.write(draft, node, at_end)?,
+                _ => self.write(draft, node, last_key.as_deref())?,
             };
             match nodes.as_slice() {
                 [] => return Self::create(draft),
                 [(_, root)] => return Ok(*root),
-                _ => (node, at_end) = (Node::Pointers(nodes), false),
+                _ => (node, last_key) = (Node::Pointers(nodes), None),
             }
         }
     }
@@ -316,12 +317,12 @@ impl Tree {
         draft.remove_node(pointer)?;
         match &*node {
             Node::Records(records) => Ok(Updated {
-                at_end: updates.last().map(|(key, _)| key) > records.last().map(|(key, _)| key),
+                last_key: updates.last().map(|(key, _)| key.clone()),
                 node: Node::Records(merged(records, updates)),
             }),
             Node::Pointers(children) => {
                 let mut nodes = Vec::with_capacity(children.len().saturating_add(1));
-                let mut at_end = false;
+                let mut last_key = None;
                 let mut updates = updates;
                 let next_keys = children.iter().skip(1).map(|(key, _)| Some(key));
                 for ((key, child), next) in children.iter().zip(next_keys.chain([None])) {
@@ -331,16 +332,16 @@ impl Tree {
                     let (own, later) = updates.split_at_checked(count).unwrap_or((updates, &[]));
                     updates = later;
                     if own.is_empty() {
-                        at_end = false;
                         nodes.push((key.clone(), *child));
                     } else {
                         let child = self.updated(draft, *child, own)?;
-                        at_end = child.at_end;
-                        nodes.extend(self.write(draft, child.node, at_end)?);
+                        let new = self.write(draft, child.node, child.last_key.as_deref())?;
+                        last_key = new.last().map(|(key, _)| key.clone());
+                        nodes.extend(new);
                     }
                 }
                 let node = Node::Pointers(nodes);
-                Ok(Updated { node, at_end })
+                Ok(Updated { node, last_key })
             }
         }
     }
@@ -348,22 +349,20 @@ impl Tree {
     /// Adds a node to the draft, as one or more blocks. Returns the first key and
     /// the pointer of each one. A node without items gives no block.
     ///
-    /// When the new items came after all others, the blocks become full, because
-    /// more items will come at the end. Otherwise all blocks get about the same
-    /// size, so that each one has free space for more items.
+    /// `last_key` is the last key in the node that the save changed, see [`split`].
     fn write<D: Disk>(
         &self,
         draft: &mut Draft<'_, '_, D>,
         node: Node,
-        at_end: bool,
+        last_key: Option<&[u8]>,
     ) -> Result<Vec<(Key, Pointer)>> {
         let space = self.node_size.saturating_sub(NODE_START);
         let parts = match node {
-            Node::Records(records) => split(records, space, at_end, |(_, value)| value.len())
+            Node::Records(records) => split(records, space, last_key, |(_, value)| value.len())
                 .into_iter()
                 .map(Node::Records)
                 .collect::<Vec<_>>(),
-            Node::Pointers(pointers) => split(pointers, space, at_end, |_| Pointer::SIZE)
+            Node::Pointers(pointers) => split(pointers, space, last_key, |_| Pointer::SIZE)
                 .into_iter()
                 .map(Node::Pointers)
                 .collect(),
@@ -381,8 +380,8 @@ impl Tree {
 /// A node that changed, and is not on the disk yet.
 struct Updated {
     node: Node,
-    /// True when the last new item came after all old ones.
-    at_end: bool,
+    /// The last changed key in this node.
+    last_key: Option<Key>,
 }
 
 /// Returns `records` with the updates. The two lists are in the order of the keys.
@@ -403,10 +402,16 @@ fn merged(records: &[(Key, Value)], updates: &[(Key, Option<Value>)]) -> Vec<(Ke
 }
 
 /// Divides items into parts of `space` bytes or less.
+///
+/// The next save often adds an item directly after the last one of this save, for
+/// example the next version of the same file. So the parts up to `last_key` become
+/// full, and the items after it go into a different part. Then the full parts do
+/// not change any more. When `last_key` is near the start, all parts get about the
+/// same size, so that each one has space for more items.
 fn split<T>(
-    items: Vec<(Key, T)>,
+    mut items: Vec<(Key, T)>,
     space: usize,
-    full: bool,
+    last_key: Option<&[u8]>,
     value_size: impl Fn(&(Key, T)) -> usize,
 ) -> Vec<Vec<(Key, T)>> {
     let size = |item: &(Key, T)| {
@@ -414,16 +419,43 @@ fn split<T>(
             .saturating_add(item.0.len())
             .saturating_add(value_size(item))
     };
-    let total = items.iter().map(size).fold(0, usize::saturating_add);
-    let count = total.div_ceil(space.max(1)).max(1);
-    let limit = if full { space } else { total.div_ceil(count) };
-    let mut parts = Vec::with_capacity(count);
+    let sum = |items: &[(Key, T)]| items.iter().map(size).fold(0, usize::saturating_add);
+    let total = sum(&items);
+    if total <= space {
+        return vec![items];
+    }
+    let end = last_key.map_or(0, |last| {
+        items.partition_point(|(key, _)| key.as_slice() <= last)
+    });
+    let mut later = items.split_off(end);
+    if sum(&items) < total / 2 {
+        items.append(&mut later);
+        let count = total.div_ceil(space.max(1));
+        return fill(items, total.div_ceil(count), size);
+    }
+    let mut parts = fill(items, space, size);
+    let last = parts.last().map_or(0, |part| sum(part));
+    match parts.last_mut() {
+        Some(part) if last.saturating_add(sum(&later)) <= space => part.append(&mut later),
+        _ => parts.extend(split(later, space, None, value_size)),
+    }
+    parts
+}
+
+/// Puts items into parts of `limit` bytes or less, from the start.
+fn fill<T>(
+    items: Vec<(Key, T)>,
+    limit: usize,
+    size: impl Fn(&(Key, T)) -> usize,
+) -> Vec<Vec<(Key, T)>> {
+    let mut parts = Vec::new();
     let mut part = Vec::new();
     let mut used: usize = 0;
     for item in items {
         let with_item = used.saturating_add(size(&item));
-        // Two items always fit, because an item uses one third of the space or
-        // less. With two items in each part, the tree always ends in one root.
+        // Two items always fit in a node, because an item uses one third of the
+        // space or less. With two items in each part, the tree always ends in one
+        // root.
         if with_item > limit && part.len() >= 2 {
             parts.push(core::mem::take(&mut part));
             used = size(&item);

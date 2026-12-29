@@ -407,12 +407,15 @@ fn run_has_rules() {
         let error = store.start_run(&NewRun::new(program, ""), Time(1));
         assert_eq!(error, Err(Error::BadName), "{program:?}");
     }
+    let longest = "a".repeat(255);
+    let error = store.start_run(&NewRun::new(&format!("{longest}a"), ""), Time(1));
+    assert_eq!(error, Err(Error::BadName));
     let command = "é".repeat(500);
     let long = format!("{command}x");
     let error = store.start_run(&NewRun::new("edit2", &long), Time(1));
     assert_eq!(error, Err(Error::TooLarge));
     let run = store
-        .start_run(&NewRun::new("edit2", &command), Time(1))
+        .start_run(&NewRun::new(&longest, &command), Time(1))
         .unwrap();
     assert_eq!(run, RunNumber(1));
     store.end_run(run, Time(2), 0).unwrap();
