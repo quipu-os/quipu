@@ -237,7 +237,12 @@ nothing else. It uses one processor core, and each program has one thread.
   programs share is free when the last one releases it.
 - The program that makes a page pays for it until the page is free, or until this
   program stops. Thus a program cannot get more memory than its limit when it
-  gives memory to a different program.
+  gives memory to a different program. When the maker stops before the other
+  program releases the page, nobody pays for it any more. The launcher decides
+  which programs start, so one program alone cannot use this to get past its
+  limit.
+- The memory of the files in the start image and of the screen never becomes free
+  memory, because the kernel uses it too.
 - The rule for write and run is also correct for a page that two programs share:
   one of them cannot write to it while the other one runs it.
 - New memory always contains zeros.
@@ -266,6 +271,11 @@ nothing else. It uses one processor core, and each program has one thread.
   program to a different one. It removes what the processor learned from the
   program before. A message with its answer then needs about 0.5 µs, which is
   fast enough.
+
+- The kernel uses SMEP and SMAP when the processor has them. Then a mistake in
+  the kernel cannot run the code of a program, or use its memory at the address
+  of the program. With UMIP, a program cannot read the addresses of the tables of
+  the kernel.
 
 #### Access in the kernel
 
@@ -389,10 +399,11 @@ a call gives `NO_MEMORY`.
 | Addresses with memory in one program | 256 MiB |
 | Timers | One for each port and mark. A second call replaces the first one. |
 | Interrupts of devices | 32 |
+| Parts of a program file that go into the memory | 8 of at most 32 entries |
 | Stack of a program | 128 KiB. A stack that becomes longer stops the program. |
 
-For the size of a piece, and for a text of more than 1,024 bytes in `log`, the
-error is `BAD_ARGUMENT`.
+For the size of a piece, for the parts of a program file, and for a text of more
+than 1,024 bytes in `log`, the error is `BAD_ARGUMENT`.
 
 #### Messages between the services
 

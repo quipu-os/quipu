@@ -10,7 +10,7 @@ use ::messages::call::{Index, Level, Registers, Request};
 use ::messages::start::{DEVICE_RIGHT, LOG_RIGHT, START_RIGHT};
 
 use super::super::Next;
-use super::super::objects::{Access, State};
+use super::super::resources::{Access, State};
 use super::machine::{FILE, FREE, STOPS, Test};
 use crate::memory::PROGRAMS;
 
@@ -118,32 +118,32 @@ impl Random {
     }
 }
 
-/// Checks that each object has as many users as its number says, and that each
+/// Checks that each resource has as many users as its number says, and that each
 /// program that waits is where it must be.
 fn check(test: &mut Test) {
     check_schedule(test);
-    let objects = &test.kernel.objects;
-    let accesses = objects.tables.iter().flatten().copied();
+    let resources = &test.kernel.resources;
+    let accesses = resources.tables.iter().flatten().copied();
     let accesses: Vec<Access> = accesses.filter(|one| *one != Access::Empty).collect();
     let count = |access: Access| accesses.iter().filter(|other| **other == access).count();
-    for key in objects.ports.keys() {
-        if objects.ports.get(key).is_some() {
+    for key in resources.ports.keys() {
+        if resources.ports.get(key).is_some() {
             assert_eq!(count(Access::Port(key)), 1, "a port has one owner");
         }
     }
-    for key in objects.blocks.keys() {
-        if let Some(block) = objects.blocks.get(key) {
+    for key in resources.blocks.keys() {
+        if let Some(block) = resources.blocks.get(key) {
             let same =
                 |access: &&Access| matches!(access, Access::Memory(other, _) if *other == key);
             let users = accesses.iter().filter(same).count();
             assert_eq!(users, usize::try_from(block.users).unwrap());
         }
     }
-    let programs = || objects.programs.iter().flatten();
-    for key in objects.marks.keys() {
-        if let Some(mark) = objects.marks.get(key) {
+    let programs = || resources.programs.iter().flatten();
+    for key in resources.marks.keys() {
+        if let Some(mark) = resources.marks.get(key) {
             let stops = programs().filter(|program| program.stop_mark == Some(key));
-            let interrupts = objects.interrupts.iter();
+            let interrupts = resources.interrupts.iter();
             let interrupts = interrupts.filter(|interrupt| **interrupt == Some(key));
             let users = count(Access::Connection(key)) + stops.count() + interrupts.count();
             assert_eq!(users, usize::try_from(mark.users).unwrap());
@@ -154,7 +154,7 @@ fn check(test: &mut Test) {
         let expected = usize::from(program.state == State::WaitsForAnswer);
         assert_eq!(answers, expected, "each sender gets one answer");
         if let State::Receives(port) = program.state {
-            let port = objects.ports.get(port).unwrap();
+            let port = resources.ports.get(port).unwrap();
             assert_eq!(port.receiver, Some(program.id));
             assert!(port.senders.first.is_none() && port.notices.first.is_none());
         }
@@ -166,7 +166,7 @@ fn check_schedule(test: &mut Test) {
     for level in [Level::Service, Level::Program] {
         let mut queue = test.kernel.schedule.ready(level).to_vec();
         queue.sort_unstable();
-        let programs = test.kernel.objects.programs.iter().flatten();
+        let programs = test.kernel.resources.programs.iter().flatten();
         let ready =
             programs.filter(|program| program.state == State::Ready && program.level == level);
         let ready: Vec<usize> = ready.map(|program| program.id.slot()).collect();
@@ -230,13 +230,13 @@ fn random_calls_never_break_the_kernel() {
                 let number = random.below(33);
                 test.kernel.interrupt(usize::try_from(number).unwrap());
             }
-            let programs = test.kernel.objects.programs.iter().flatten().count();
+            let programs = test.kernel.resources.programs.iter().flatten().count();
             let (program, mut context) = match test.kernel.next(test.now) {
                 Next::Run(run) if programs > 4 || run.program == launcher => {
                     (run.program, run.context)
                 }
                 _ if programs == PROGRAMS => {
-                    let first = test.kernel.objects.programs.iter().flatten().nth(1);
+                    let first = test.kernel.resources.programs.iter().flatten().nth(1);
                     let id = first.unwrap().id;
                     test.kernel.stop(id, Some(Stopped::ByOther));
                     continue;
@@ -252,20 +252,20 @@ fn random_calls_never_break_the_kernel() {
                 test.receive(launcher, STOPS);
                 continue;
             }
-            let call = random.call(&test.kernel.objects.tables[program.slot()]);
+            let call = random.call(&test.kernel.resources.tables[program.slot()]);
             context.set_call(call);
             test.now += random.below(2_000_000);
             test.kernel.pause(context, test.now);
             test.kernel.call();
             check(&mut test);
-            let is_good = match test.kernel.objects.program(program) {
+            let is_good = match test.kernel.resources.program(program) {
                 Some(program) => program.state != State::Ready || program.context.general.rax == 0,
                 None => true,
             };
             good[usize::try_from(call.rax).unwrap()] += u32::from(is_good);
         }
         for slot in 1..PROGRAMS {
-            if let Some(program) = &test.kernel.objects.programs[slot] {
+            if let Some(program) = &test.kernel.resources.programs[slot] {
                 let id = program.id;
                 test.kernel.stop(id, Some(Stopped::ByOther));
                 check(&mut test);

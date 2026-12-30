@@ -14,7 +14,7 @@ use core::ptr;
 
 use kernel_logic::kernel::{StartError as LauncherError, StartFile, StartImage, StartScreen};
 use kernel_logic::pages::{PAGE_SIZE, Page};
-use messages::start::{COMMAND_LINE_SIZE, FILES, NAME_SIZE, Screen};
+use messages::start::{COMMAND_LINE_SIZE, FILES, InfoError, NAME_SIZE, Screen};
 
 use super::StartError;
 use super::processor::address;
@@ -244,7 +244,9 @@ impl<const SIZE: usize> Text<SIZE> {
         let mut bytes = [0; SIZE];
         let place = bytes.get_mut(..text.len());
         place
-            .ok_or(StartError::Launcher(LauncherError::TooLarge))?
+            .ok_or(StartError::Launcher(LauncherError::BadImage(
+                InfoError::TooLarge,
+            )))?
             .copy_from_slice(text.as_bytes());
         Ok(Self {
             bytes,
@@ -312,7 +314,9 @@ impl StartFiles {
             // SAFETY: The text ends with this function.
             let path = unsafe { text(module.path) };
             let place = start.files.get_mut(index);
-            *place.ok_or(StartError::Launcher(LauncherError::TooLarge))? = StoredFile {
+            *place.ok_or(StartError::Launcher(LauncherError::BadImage(
+                InfoError::TooLarge,
+            )))? = StoredFile {
                 name: Text::new(path.rsplit('/').next().unwrap_or(path))?,
                 start: address(module.address).wrapping_sub(offset),
                 size: module.size,

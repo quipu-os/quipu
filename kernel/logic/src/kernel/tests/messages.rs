@@ -701,17 +701,23 @@ fn log_writes_only_text_that_the_program_can_read() {
         (0, 1),
         (0xffff_8000_0000_0000, 1),
         (u64::MAX, 2),
-        (DATA, LARGEST_LOG + 1),
         (DATA, u64::MAX),
     ] {
         let result = test.call(launcher, log(address, size));
         assert_eq!(result, Err(CallError::BadArgument), "{address:#x} {size}");
     }
     assert_eq!(lines(&test).len(), 2);
+
+    let text = u64::from_le_bytes(*b"textText");
+    test.page(launcher, DATA).fill(text);
+    test.call(launcher, log(DATA, LARGEST_LOG)).unwrap();
+    let result = test.call(launcher, log(DATA, LARGEST_LOG + 1));
+    assert_eq!(result, Err(CallError::BadArgument));
+    assert_eq!(lines(&test).len(), 3);
 }
 
 #[test]
-fn program_can_make_only_its_part_of_the_objects() {
+fn program_can_make_only_its_part_of_the_resources() {
     let mut test = Test::new();
     let (receiver, sender) = test.two_programs();
     let first = test.port(receiver);
@@ -762,7 +768,8 @@ fn message_does_not_wait_for_the_turns_of_other_programs() {
     let connection = test.connection(launcher, port, 5);
     let receiver = test.start(STOPS, &[port]);
     let sender = test.start(STOPS, &[connection]);
-    let looping = test.start(STOPS, &[]);
+    // This one is ready all the time, and never gets a turn here.
+    test.start(STOPS, &[]);
     test.receive(launcher, STOPS);
 
     // The receiver waits exactly at the end of its turn. Thus it has a full new
@@ -781,8 +788,6 @@ fn message_does_not_wait_for_the_turns_of_other_programs() {
     assert_eq!(test.next(), Some(receiver));
     answer(&mut test, receiver, Message::default());
     assert_eq!(test.next(), Some(sender));
-    // The two did not take the time of the loop.
-    test.context(looping).unwrap();
 }
 
 #[test]

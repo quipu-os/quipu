@@ -9,8 +9,8 @@ use ::messages::call::{
     CallError, Index, LARGEST_LOG, LARGEST_PIECE, Message, Output, Rights, Use,
 };
 
-use super::objects::{Access, BLOCKS_OF_PROGRAM, Block, BlockPages, Program};
 use super::pool::Key;
+use super::resources::{Access, BLOCKS_OF_PROGRAM, Block, BlockPages, Program};
 use super::{Kernel, numbers};
 use crate::machine::Machine;
 use crate::map::{Cache, MapError, Mapped, Permission};
@@ -169,14 +169,14 @@ impl<M: Machine> Kernel<'_, M> {
         part: Range<u64>,
         usage: Use,
     ) -> Result<Output, CallError> {
-        let Access::Memory(key, rights) = self.objects.access(id, memory) else {
+        let Access::Memory(key, rights) = self.resources.access(id, memory) else {
             return Err(CallError::NoAccess);
         };
         if !rights.contain(usage.rights()) {
             return Err(CallError::NoAccess);
         }
         let count = count_pages(part.end.saturating_sub(part.start))?;
-        let block = self.objects.blocks.get(key).ok_or(CallError::NoAccess)?;
+        let block = self.resources.blocks.get(key).ok_or(CallError::NoAccess)?;
         if !part.start.is_multiple_of(PAGE_SIZE) || part.end > block.size() {
             return Err(CallError::BadArgument);
         }
@@ -186,7 +186,7 @@ impl<M: Machine> Kernel<'_, M> {
             Use::ReadWrite => Permission::ReadWrite,
             Use::ReadRun => Permission::ReadExecute,
         };
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         let mapped = program.mapped.saturating_add(count);
         if mapped > MAPPED_PAGES {
             return Err(CallError::NoMemory);
@@ -208,7 +208,7 @@ impl<M: Machine> Kernel<'_, M> {
             if let Err(error) = result {
                 self.remove_pages(id, address, number);
                 // The pages that did not get an address do not count.
-                if let Some(program) = self.objects.program(id) {
+                if let Some(program) = self.resources.program(id) {
                     let rest = count.saturating_sub(number);
                     program.mapped = program.mapped.saturating_sub(rest);
                 }
@@ -228,7 +228,7 @@ impl<M: Machine> Kernel<'_, M> {
         if !address.is_multiple_of(PAGE_SIZE) {
             return Err(CallError::BadArgument);
         }
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         let tables = ProgramTables {
             memory: &mut self.memory,
             machine: &mut self.machine,
@@ -259,7 +259,7 @@ impl<M: Machine> Kernel<'_, M> {
             self.memory.release(page);
             return Err(CallError::NoAccess);
         }
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         let mut tables = ProgramTables {
             memory: &mut self.memory,
             machine: &mut self.machine,
@@ -277,7 +277,7 @@ impl<M: Machine> Kernel<'_, M> {
 
     /// Removes pages from the addresses of the program that runs.
     fn remove_pages(&mut self, id: ProgramId, address: u64, count: u64) {
-        let Some(program) = self.objects.program(id) else {
+        let Some(program) = self.resources.program(id) else {
             return;
         };
         program.mapped = program.mapped.saturating_sub(count);
@@ -322,31 +322,53 @@ impl<M: Machine> Kernel<'_, M> {
         block: Block,
         rights: Rights,
     ) -> Result<Message, CallError> {
-        let is_full = self.objects.blocks.is_full();
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let is_full = self.resources.blocks.is_full();
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         if program.blocks >= BLOCKS_OF_PROGRAM || is_full {
             release_pages(&mut self.memory, &self.machine, &block);
             return Err(CallError::NoMemory);
         }
         program.blocks = program.blocks.saturating_add(1);
-        let key = self.objects.blocks.add(block).ok_or(CallError::NoMemory)?;
+        let key = self
+            .resources
+            .blocks
+            .add(block)
+            .ok_or(CallError::NoMemory)?;
         Ok(self.give(id, Access::Memory(key, rights)))
+    }
+
+    /// Gives the launcher memory that exists before the kernel. The kernel
+    /// cannot write to all of it, and also uses it itself. Thus its pages are
+    /// never free.
+    pub(super) fn give_start_block(
+        &mut self,
+        id: ProgramId,
+        block: Block,
+        rights: Rights,
+    ) -> Result<(), CallError> {
+        for number in 0..block.count {
+            if let Some(page) = block.pages.page(&self.machine, number) {
+                self.memory.hold(page);
+            }
+        }
+        self.give_block(id, block, rights)?;
+        Ok(())
     }
 
     /// Removes one access to a block.
     pub(super) fn release_block(&mut self, key: Key<Block>) {
-        let Some(block) = self.objects.blocks.get_mut(key) else {
+        let Some(block) = self.resources.blocks.get_mut(key) else {
             return;
         };
         block.users = block.users.saturating_sub(1);
         if block.users != 0 {
             return;
         }
-        let Some(block) = self.objects.blocks.remove(key) else {
+        let Some(block) = self.resources.blocks.remove(key) else {
             return;
         };
         release_pages(&mut self.memory, &self.machine, &block);
-        if let Some(maker) = block.maker.and_then(|maker| self.objects.program(maker)) {
+        if let Some(maker) = block.maker.and_then(|maker| self.resources.program(maker)) {
             maker.blocks = maker.blocks.saturating_sub(1);
         }
     }
@@ -420,12 +442,12 @@ impl<M: Machine> Kernel<'_, M> {
         size: u64,
     ) -> Result<Output, CallError> {
         const SIZE: usize = 1024;
-        const _: () = assert!(SIZE.is_multiple_of(1024) && LARGEST_LOG == 1024);
+        const _: () = assert!(LARGEST_LOG == 1024, "`SIZE` must be the same number");
 
         let mut text = [0; SIZE];
         let size = usize::try_from(size).map_err(|_| CallError::BadArgument)?;
         let text = text.get_mut(..size).ok_or(CallError::BadArgument)?;
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         let mut address = address;
         let mut rest = &mut *text;
         while !rest.is_empty() {

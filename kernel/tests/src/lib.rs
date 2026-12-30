@@ -68,6 +68,9 @@ impl Role {
 /// The number that `Role::ReadShared` expects in the shared memory.
 pub const SHARED_NUMBER: u64 = 0x5061_6765_7320_3432;
 
+/// The mark that `Role::FindMark` searches.
+pub const MARK: u64 = 0x1dea_4a4a_4a4a;
+
 /// The number for `Role::Fail` that selects a stack at an address that cannot
 /// exist, and then does a kernel call.
 pub const BAD_STACK: u32 = 100;

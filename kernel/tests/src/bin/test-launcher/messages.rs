@@ -2,7 +2,7 @@
 
 //! Messages, notices and time.
 
-use kernel_tests::Role;
+use kernel_tests::{MARK, Role};
 use program::messages::Stopped;
 use program::messages::call::{CallError, Level, Message, NEVER, Rights};
 use program::{
@@ -69,9 +69,6 @@ pub(crate) fn notices() {
     access_drop(port).unwrap();
     assert_eq!(notify(first, 1), Err(CallError::OtherStopped));
 }
-
-/// The two halves of the mark are the values that `Role::FindMark` searches.
-const MARK: u64 = 0x1dea_4a4a_4a4a;
 
 pub(crate) fn mark() {
     let starter = Starter::new();

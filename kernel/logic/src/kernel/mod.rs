@@ -6,10 +6,10 @@
 //! [`Kernel`], and then asks which program runs next.
 
 mod messages;
-mod objects;
 mod pages;
 mod pool;
 mod programs;
+mod resources;
 #[cfg(test)]
 mod tests;
 
@@ -21,15 +21,15 @@ use crate::memory::{Memory, NoMemory, ProgramId};
 use crate::pages::Page;
 use crate::schedule::Schedule;
 
-pub use objects::{Context, General, INTERRUPTS, Objects};
 pub use programs::{StartError, StartFile, StartImage, StartScreen};
+pub use resources::{Context, General, INTERRUPTS, Resources};
 
-use objects::Access;
+use resources::Access;
 
 /// The kernel.
 #[derive(Debug)]
 pub struct Kernel<'kernel, M> {
-    objects: &'kernel mut Objects,
+    resources: &'kernel mut Resources,
     schedule: Schedule,
     memory: Memory<'kernel>,
     machine: M,
@@ -49,15 +49,15 @@ pub struct Kernel<'kernel, M> {
 #[derive(Clone, Copy, Debug)]
 pub enum Next {
     /// It runs a program.
-    Run(Run),
+    Run(Turn),
     /// No program is ready. The processor waits for an interrupt, or until this
     /// time, or [`NEVER`].
     Wait(u64),
 }
 
-/// The program that runs next.
+/// The next turn of a program.
 #[derive(Clone, Copy, Debug)]
-pub struct Run {
+pub struct Turn {
     /// The number of the program.
     pub program: ProgramId,
     /// The registers of the program.
@@ -87,14 +87,14 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     /// memory map of the kernel, and `start_utc` is the time of the start in
     /// nanoseconds since 1970-01-01.
     pub const fn new(
-        objects: &'kernel mut Objects,
+        resources: &'kernel mut Resources,
         memory: Memory<'kernel>,
         machine: M,
         own_map: Page,
         start_utc: u64,
     ) -> Self {
         Self {
-            objects,
+            resources,
             schedule: Schedule::new(),
             memory,
             machine,
@@ -122,7 +122,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     pub fn pause(&mut self, context: Context, now: u64) {
         self.now = now;
         self.schedule.pause(now);
-        if let Some(program) = self.running.and_then(|id| self.objects.program(id)) {
+        if let Some(program) = self.running.and_then(|id| self.resources.program(id)) {
             program.context = context;
         }
     }
@@ -132,7 +132,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
         let Some(id) = self.running else {
             return;
         };
-        let Some(program) = self.objects.program(id) else {
+        let Some(program) = self.resources.program(id) else {
             return;
         };
         let registers = program.context.call();
@@ -152,7 +152,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
 
     /// Sends the notice for the interrupt of a device.
     pub fn interrupt(&mut self, number: usize) {
-        if let Some(Some(mark)) = self.objects.interrupts.get(number).copied() {
+        if let Some(Some(mark)) = self.resources.interrupts.get(number).copied() {
             self.notice(mark, 1);
         }
     }
@@ -167,12 +167,12 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
         let Some((slot, end)) = self.schedule.choose(now) else {
             return Next::Wait(next_timer);
         };
-        let Some(Some(program)) = self.objects.programs.get_mut(slot) else {
+        let Some(Some(program)) = self.resources.programs.get_mut(slot) else {
             // Only programs that exist are in the schedule.
             return Next::Wait(now);
         };
         self.running = Some(program.id);
-        Next::Run(Run {
+        Next::Run(Turn {
             program: program.id,
             context: program.context,
             map: program.map.top(),
@@ -237,7 +237,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
             Request::ProgramStop { program } => {
                 self.program_stop(id, program)?;
                 // A program can have the access to itself.
-                if self.objects.program(id).is_none() {
+                if self.resources.program(id).is_none() {
                     return Ok(None);
                 }
                 Output::default()
@@ -260,7 +260,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     }
 
     fn set_result(&mut self, id: ProgramId, result: Result<Output, CallError>) {
-        if let Some(program) = self.objects.program(id) {
+        if let Some(program) = self.resources.program(id) {
             let mut registers = program.context.call();
             registers.set_result(result);
             program.context.set_call(registers);
@@ -269,7 +269,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
 
     /// Checks that an access is this right.
     fn check(&self, id: ProgramId, index: Index, right: Access) -> Result<(), CallError> {
-        if self.objects.access(id, index) == right {
+        if self.resources.access(id, index) == right {
             Ok(())
         } else {
             Err(CallError::NoAccess)
@@ -278,7 +278,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
 
     /// Checks that the program has a place for one more access.
     fn check_free_place(&self, id: ProgramId) -> Result<(), CallError> {
-        if self.objects.has_free(id, 1) {
+        if self.resources.has_free(id, 1) {
             Ok(())
         } else {
             Err(CallError::TableFull)
@@ -289,7 +289,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     fn give(&mut self, id: ProgramId, access: Access) -> Message {
         Message {
             numbers: [0; 4],
-            access: self.objects.put(id, access),
+            access: self.resources.put(id, access),
         }
     }
 }

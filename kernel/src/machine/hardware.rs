@@ -3,12 +3,12 @@
 //! The real machine for the logic of the kernel.
 
 use core::arch::x86_64::__cpuid;
-use core::fmt::{Display, Formatter, Result as FormatResult, Write};
 use core::ops::Range;
 
 use kernel_logic::machine::Machine;
 use kernel_logic::memory::ProgramId;
 use kernel_logic::pages::Page;
+use kernel_logic::text::OneLine;
 
 use super::interrupts::FIRST_DEVICE;
 use super::memory::Direct;
@@ -106,24 +106,7 @@ impl Machine for Hardware {
     }
 
     fn log(&mut self, program: ProgramId, text: &str) {
-        log!("program {}: {}", program.number(), Line(text));
-    }
-}
-
-/// The text of a program in one line. The text cannot make a line that looks
-/// like a line of the kernel, and it cannot control the terminal.
-struct Line<'text>(&'text str);
-
-impl Display for Line<'_> {
-    fn fmt(&self, formatter: &mut Formatter) -> FormatResult {
-        for character in self.0.chars() {
-            formatter.write_char(if character.is_control() {
-                char::REPLACEMENT_CHARACTER
-            } else {
-                character
-            })?;
-        }
-        Ok(())
+        log!("program {}: {}", program.number(), OneLine(text));
     }
 }
 

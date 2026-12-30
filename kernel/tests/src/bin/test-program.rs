@@ -19,7 +19,7 @@ mod test_program {
     use core::ptr;
     use core::sync::atomic::{AtomicU64, Ordering};
 
-    use kernel_tests::{BAD_STACK, Role, SHARED_NUMBER};
+    use kernel_tests::{BAD_STACK, MARK, Role, SHARED_NUMBER};
     use program::messages::call::{
         CallError, Index, Level, Message, PAGE_SIZE, Registers, Request, Rights, Use,
     };
@@ -273,7 +273,9 @@ mod test_program {
                 r12,
             } = after;
             let values = [rax, rdi, rsi, rdx, r8, r9, r10, r12];
-            let is_mark = |value: &u64| value >> 32 == 0x1dea || value & 0xffff_ffff == 0x4a4a_4a4a;
+            // Also one half of the mark is too much.
+            let half = |value: u64| value & 0xffff_ffff;
+            let is_mark = |value: &u64| value >> 32 == MARK >> 32 || half(*value) == half(MARK);
             found += u32::from(values.iter().any(is_mark));
         }
         found += u32::from(program::connection_new(FIRST, 1) != Err(CallError::NoAccess));
@@ -328,6 +330,8 @@ mod test_program {
                 // The kernel must not use the stack of the program.
                 16 => write_to_removed_memory(),
                 17 => asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop"),
+                // The registers for numbers with a point, before SSE.
+                18 => asm!("fninit"),
                 BAD_STACK => asm!(
                     "mov rsp, 1 << 63",
                     "mov eax, 18",

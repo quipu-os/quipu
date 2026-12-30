@@ -3,9 +3,9 @@
 use ::messages::call::{
     CallError, FIRST_LIMIT, Index, LARGEST_PIECE, Level, Message, Request, Rights, Use,
 };
-use ::messages::start::{DEVICE_RIGHT, LOG_RIGHT};
+use ::messages::start::{DEVICE_RIGHT, FIRST_FILE, LOG_RIGHT};
 
-use super::machine::{CODE, DATA, FREE, START_PAGES, Test};
+use super::machine::{CODE, DATA, FILE_PAGES, FREE, PAGES, START_PAGES, Test};
 
 const FIRST: Index = Index::FIRST;
 
@@ -213,7 +213,7 @@ fn page_that_the_machine_does_not_have_costs_nothing() {
         }
     }
     assert_eq!(test.kernel.memory.free_pages(), 0);
-    let key = test.kernel.objects.take(launcher, last.unwrap());
+    let key = test.kernel.resources.take(launcher, last.unwrap());
     test.kernel.release(key);
     test.access(program, new(Some(FIRST), 100));
 }
@@ -473,6 +473,21 @@ fn memory_that_a_stopped_program_made_stays_for_the_others() {
         let entry = test.entry(launcher, 2 * FREE + number * 4096).unwrap();
         assert_ne!(entry << 12 >> 24, page << 24 >> 24);
     }
+}
+
+#[test]
+fn file_of_the_start_image_never_becomes_free_memory() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let before = test.kernel.memory.free_pages();
+    for access in [FIRST_FILE, FIRST_FILE.after(1)] {
+        test.call(launcher, Request::AccessDrop { access }).unwrap();
+    }
+    // The kernel cannot write to these pages, so no program can get them.
+    assert_eq!(test.kernel.memory.free_pages(), before);
+    test.kernel.stop(launcher, None);
+    let all = u64::try_from(PAGES - FILE_PAGES).unwrap();
+    assert_eq!(test.kernel.memory.free_pages(), all);
 }
 
 #[test]

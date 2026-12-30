@@ -15,13 +15,13 @@ use ::messages::call::{
 };
 use ::messages::start::{FIRST_FILE, LOG_RIGHT, SCREEN, START_RIGHT, Screen};
 
-use super::super::{Context, Kernel, Next, Objects, StartFile, StartImage, StartScreen};
+use super::super::{Context, Kernel, Next, Resources, StartFile, StartImage, StartScreen};
 use crate::machine::Machine;
 use crate::memory::{Memory, PageState, ProgramId};
 use crate::pages::{FreePages, Page};
 
 /// The first pages contain the files and the map of the kernel.
-const FILE_PAGES: usize = 8;
+pub(super) const FILE_PAGES: usize = 8;
 const OWN_MAP: Page = Page::with(7 * 4096);
 /// All pages of the machine: 32 MiB.
 pub(super) const PAGES: usize = 8192;
@@ -182,9 +182,9 @@ impl Test {
         free.add(u64::try_from(FILE_PAGES * 4096).unwrap()..memory)
             .unwrap();
         let states = Vec::leak(vec![PageState::default(); PAGES]);
-        let objects = Box::leak(Box::new(const { Objects::new() }));
+        let resources = Box::leak(Box::new(const { Resources::new() }));
         let memory = Memory::new(free, states);
-        let mut kernel = Kernel::new(objects, memory, machine, OWN_MAP, START_UTC);
+        let mut kernel = Kernel::new(resources, memory, machine, OWN_MAP, START_UTC);
         kernel
             .start_launcher(StartImage {
                 files: names.iter().map(|name| StartFile {
@@ -341,7 +341,7 @@ impl Test {
             number: 0,
         };
         self.call(self.launcher, start).unwrap();
-        let programs = self.kernel.objects.programs.iter().flatten();
+        let programs = self.kernel.resources.programs.iter().flatten();
         let newest = programs.map(|program| program.id);
         let newest = newest.max_by_key(|id| id.number()).unwrap();
         (newest, program)
@@ -374,7 +374,7 @@ impl Test {
 
     /// Returns the physical page and the entry at an address of a program.
     pub(super) fn entry(&mut self, program: ProgramId, address: u64) -> Option<u64> {
-        let mut table = self.kernel.objects.program(program).unwrap().map.top();
+        let mut table = self.kernel.resources.program(program).unwrap().map.top();
         let mut entry = 0;
         for level in [39, 30, 21, 12] {
             entry = self.kernel.machine.read(table, (address >> level) % 512);
@@ -407,14 +407,14 @@ impl Test {
         self.call(program, log)
     }
 
-    /// Returns the number of free pages and of each kind of object.
+    /// Returns the number of free pages and of each kind of resource.
     pub(super) fn free(&self) -> [u64; 4] {
-        let objects = &self.kernel.objects;
+        let resources = &self.kernel.resources;
         [
             self.kernel.memory.free_pages(),
-            u64::try_from(objects.ports.count()).unwrap(),
-            u64::try_from(objects.marks.count()).unwrap(),
-            u64::try_from(objects.blocks.count()).unwrap(),
+            u64::try_from(resources.ports.count()).unwrap(),
+            u64::try_from(resources.marks.count()).unwrap(),
+            u64::try_from(resources.blocks.count()).unwrap(),
         ]
     }
 }

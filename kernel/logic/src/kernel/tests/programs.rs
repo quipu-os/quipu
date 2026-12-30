@@ -44,7 +44,7 @@ fn launcher_starts_with_its_file_and_its_stack() {
     let below = context.stack - (128 << 10) - 4096;
     assert_eq!(test.entry(launcher, below), None);
     // The upper half of the addresses is the one of the kernel.
-    let map = test.kernel.objects.program(launcher).unwrap().map.top();
+    let map = test.kernel.resources.program(launcher).unwrap().map.top();
     let machine = &test.kernel.machine;
     let top = machine.pages[usize::try_from(map.address() / 4096).unwrap()];
     assert_eq!(top[256..], [0xabc_d003; 256]);
@@ -245,7 +245,7 @@ fn fault_stops_only_the_program_that_made_it() {
     let output = test.received(test.launcher).unwrap().unwrap();
     let reason = Stopped::from_number(output.message.numbers[0]);
     assert_eq!(reason, Some(Stopped::Fault(Fault::Write)));
-    assert!(test.kernel.objects.program(sender).is_none());
+    assert!(test.kernel.resources.program(sender).is_none());
     test.receive(test.launcher, STOPS);
     assert!(test.call(receiver, Request::Time).is_ok());
 }
@@ -326,7 +326,7 @@ fn ten_thousand_starts_do_not_use_up_the_memory() {
     for number in 0..10_000 {
         let copy = test.copy(launcher, connection);
         let (program, access) = test.start_at(Level::Service, port, &[copy]);
-        // The program makes one object of each kind, and does not release them.
+        // The program makes one resource of each kind, and does not release them.
         let own = test.port(program);
         let to_self = test.connection(program, own, 1);
         let memory = test.memory(program, 9 * 4096);
@@ -385,7 +385,7 @@ fn processor_leaves_the_map_of_a_stopped_program() {
     let launcher = test.launcher;
     let port = test.port(launcher);
     let (program, access) = test.start_at(Level::Program, port, &[]);
-    let map = test.kernel.objects.program(program).unwrap().map.top();
+    let map = test.kernel.resources.program(program).unwrap().map.top();
     test.call(launcher, Request::ProgramStop { program: access })
         .unwrap();
     assert_eq!(test.kernel.machine().left, [map]);
@@ -423,7 +423,7 @@ fn program_with_the_access_to_a_different_one_starts_and_stops_it() {
         number: 0,
     };
     test.call(launcher, start).unwrap();
-    let new = test.kernel.objects.programs[1].as_ref().unwrap().id;
+    let new = test.kernel.resources.programs[1].as_ref().unwrap().id;
     let start = Request::ProgramStart {
         program: FIRST,
         level: Level::Service,

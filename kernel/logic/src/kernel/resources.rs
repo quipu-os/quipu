@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The objects of the kernel.
+//! The resources of the kernel.
 
 use messages::call::{Index, Level, Message, NEVER, Registers, Rights};
 
@@ -12,15 +12,15 @@ use crate::pages::Page;
 /// The number of places in the table of a program. Place 0 is always empty.
 pub(super) const TABLE: usize = 256;
 
-/// How many objects of each kind one program can make. When a program gives an
-/// object to a different one, it still counts for the program that made it.
-pub(super) const PORTS_OF_PROGRAM: u16 = 32;
-pub(super) const MARKS_OF_PROGRAM: u16 = 128;
-pub(super) const BLOCKS_OF_PROGRAM: u16 = 128;
+/// How many resources of each kind one program can make. When a program gives an
+/// resource to a different one, it still counts for the program that made it.
+pub(super) const PORTS_OF_PROGRAM: usize = 32;
+pub(super) const MARKS_OF_PROGRAM: usize = 128;
+pub(super) const BLOCKS_OF_PROGRAM: usize = 128;
 
-const PORTS: usize = PROGRAMS * 32;
-const MARKS: usize = PROGRAMS * 128;
-const BLOCKS: usize = PROGRAMS * 128;
+const PORTS: usize = PROGRAMS * PORTS_OF_PROGRAM;
+const MARKS: usize = PROGRAMS * MARKS_OF_PROGRAM;
+const BLOCKS: usize = PROGRAMS * BLOCKS_OF_PROGRAM;
 
 /// The number of interrupts for devices.
 pub const INTERRUPTS: usize = 32;
@@ -244,15 +244,15 @@ pub(super) struct Program {
     pub(super) next: Option<ProgramId>,
     /// The mark for the notice that this program stopped.
     pub(super) stop_mark: Option<Key<Mark>>,
-    pub(super) ports: u16,
-    pub(super) marks: u16,
-    pub(super) blocks: u16,
+    pub(super) ports: usize,
+    pub(super) marks: usize,
+    pub(super) blocks: usize,
 }
 
-/// All objects of the kernel. This is large, so the kernel has one fixed place
+/// All resources of the kernel. This is large, so the kernel has one fixed place
 /// for it and never copies it.
 #[derive(Debug)]
-pub struct Objects {
+pub struct Resources {
     pub(super) programs: [Option<Program>; PROGRAMS],
     pub(super) tables: [[Access; TABLE]; PROGRAMS],
     /// The number that the next program at this place gets. `None` before the
@@ -264,8 +264,8 @@ pub struct Objects {
     pub(super) interrupts: [Option<Key<Mark>>; INTERRUPTS],
 }
 
-impl Objects {
-    /// Returns the objects of a kernel without a program.
+impl Resources {
+    /// Returns the resources of a kernel without a program.
     #[must_use]
     #[expect(
         clippy::new_without_default,

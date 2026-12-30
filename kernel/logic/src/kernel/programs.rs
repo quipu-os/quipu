@@ -6,9 +6,9 @@ use core::ops::Range;
 
 use ::messages::Stopped;
 use ::messages::call::{CallError, FIRST_LIMIT, Index, Level, Message, Output, Rights};
-use ::messages::start::{self, INFO_SIZE, Screen, TooLarge};
+use ::messages::start::{self, INFO_SIZE, InfoError, Screen};
 
-use super::objects::{Access, Block, BlockPages, Context, General, Program, State};
+use super::resources::{Access, Block, BlockPages, Context, General, Program, State};
 use super::{Kernel, numbers};
 use crate::file::ProgramFile;
 use crate::machine::Machine;
@@ -67,13 +67,13 @@ pub enum StartError {
     NoLauncher,
     /// The launcher is not a correct program file, or there is no memory for it.
     BadLauncher(CallError),
-    /// The start image has too many files, or a text is too long.
-    TooLarge,
+    /// The launcher cannot get the information about the start image.
+    BadImage(InfoError),
 }
 
-impl From<TooLarge> for StartError {
-    fn from(_: TooLarge) -> Self {
-        Self::TooLarge
+impl From<InfoError> for StartError {
+    fn from(error: InfoError) -> Self {
+        Self::BadImage(error)
     }
 }
 
@@ -113,29 +113,29 @@ impl<M: Machine> Kernel<'_, M> {
             self.give(id, right);
         }
         self.memory_new(id, None, PAGE_SIZE)?;
-        if let Access::Memory(block, rights) = self.objects.access(id, start::INFO) {
-            let page_of_launcher = self.objects.blocks.get(block).map(|block| block.pages);
+        if let Access::Memory(block, rights) = self.resources.access(id, start::INFO) {
+            let page_of_launcher = self.resources.blocks.get(block).map(|block| block.pages);
             if let Some(BlockPages::Few([target, ..])) = page_of_launcher {
                 for (index, number) in (0..).zip(page.as_chunks::<8>().0) {
                     self.machine
                         .write(target, index, u64::from_le_bytes(*number));
                 }
             }
-            self.objects.take(id, start::INFO);
+            self.resources.take(id, start::INFO);
             self.give(id, Access::Memory(block, rights.and(Rights::READ)));
         }
         // Without a screen, a right keeps its place empty until the files have
         // their places.
         if let Some(screen) = image.screen {
-            self.give_block(id, screen.block(), Rights::READ_WRITE)?;
+            self.give_start_block(id, screen.block(), Rights::READ_WRITE)?;
         } else {
             self.give(id, Access::LogRight);
         }
         for file in image.files {
-            self.give_block(id, file.block(), Rights::READ)?;
+            self.give_start_block(id, file.block(), Rights::READ)?;
         }
         if image.screen.is_none() {
-            self.objects.take(id, start::SCREEN);
+            self.resources.take(id, start::SCREEN);
         }
         self.start(id, Level::Service, 0);
         Ok(())
@@ -149,7 +149,7 @@ impl<M: Machine> Kernel<'_, M> {
         port: Index,
         mark: u64,
     ) -> Result<Output, CallError> {
-        let Access::Memory(block, rights) = self.objects.access(id, file) else {
+        let Access::Memory(block, rights) = self.resources.access(id, file) else {
             return Err(CallError::NoAccess);
         };
         if !rights.contain(Rights::READ) {
@@ -157,7 +157,11 @@ impl<M: Machine> Kernel<'_, M> {
         }
         let port = self.port(id, port)?;
         self.check_free_place(id)?;
-        let block = self.objects.blocks.get(block).ok_or(CallError::NoAccess)?;
+        let block = self
+            .resources
+            .blocks
+            .get(block)
+            .ok_or(CallError::NoAccess)?;
         if block.cache != Cache::Normal {
             return Err(CallError::BadArgument);
         }
@@ -170,7 +174,7 @@ impl<M: Machine> Kernel<'_, M> {
                 return Err(error);
             }
         };
-        if let Some(program) = self.objects.program(new) {
+        if let Some(program) = self.resources.program(new) {
             program.stop_mark = Some(mark);
         }
         Ok(self.give(id, Access::Program(new)).into())
@@ -184,14 +188,14 @@ impl<M: Machine> Kernel<'_, M> {
     ) -> Result<Output, CallError> {
         let new = self.new_program(id, program)?;
         // A program with the only access to itself would stay for ever.
-        if access == program || self.objects.access(id, access) == Access::Empty {
+        if access == program || self.resources.access(id, access) == Access::Empty {
             return Err(CallError::NoAccess);
         }
-        if !self.objects.has_free(new, 1) {
+        if !self.resources.has_free(new, 1) {
             return Err(CallError::TableFull);
         }
-        let access = self.objects.take(id, access);
-        let index = self.objects.put(new, access);
+        let access = self.resources.take(id, access);
+        let index = self.resources.put(new, access);
         let index = index.map_or(0, |index| index.number().into());
         Ok(numbers([index, 0, 0, 0]))
     }
@@ -209,7 +213,7 @@ impl<M: Machine> Kernel<'_, M> {
     }
 
     pub(super) fn program_stop(&mut self, id: ProgramId, program: Index) -> Result<(), CallError> {
-        let Access::Program(program) = self.objects.access(id, program) else {
+        let Access::Program(program) = self.resources.access(id, program) else {
             return Err(CallError::NoAccess);
         };
         self.stop(program, Some(Stopped::ByOther));
@@ -219,7 +223,7 @@ impl<M: Machine> Kernel<'_, M> {
     /// Handles that nobody has the access to a program any more. A program that
     /// runs continues, but one that did not start can never start.
     pub(super) fn release_program(&mut self, id: ProgramId) {
-        let program = self.objects.program(id);
+        let program = self.resources.program(id);
         if program.is_some_and(|program| program.state == State::New) {
             self.stop(id, None);
         }
@@ -228,7 +232,7 @@ impl<M: Machine> Kernel<'_, M> {
     /// Stops a program and takes back all that it has. With a reason, the kernel
     /// sends the notice.
     pub(super) fn stop(&mut self, id: ProgramId, reason: Option<Stopped>) {
-        let Some(program) = self.objects.program(id) else {
+        let Some(program) = self.resources.program(id) else {
             return;
         };
         let level = program.level;
@@ -239,7 +243,7 @@ impl<M: Machine> Kernel<'_, M> {
             State::Ready => self.schedule.remove(level, id.slot()),
             State::Sends(mark, _) => self.remove_sender(mark, id),
         }
-        let place = self.objects.programs.get_mut(id.slot());
+        let place = self.resources.programs.get_mut(id.slot());
         let Some(program) = place.and_then(Option::take) else {
             return;
         };
@@ -250,7 +254,7 @@ impl<M: Machine> Kernel<'_, M> {
         // itself does nothing now.
         for number in 1..=u8::MAX {
             if let Some(index) = Index::new(number) {
-                let access = self.objects.take(id, index);
+                let access = self.resources.take(id, index);
                 self.release(access);
             }
         }
@@ -270,10 +274,10 @@ impl<M: Machine> Kernel<'_, M> {
         if limit == 0 || !limit.is_multiple_of(PAGE_SIZE) {
             return Err(CallError::BadArgument);
         }
-        let mut places = self.objects.programs.iter().enumerate();
+        let mut places = self.resources.programs.iter().enumerate();
         let (id, next) = places
             .find_map(|(slot, program)| {
-                let first = match self.objects.next_ids.get(slot)? {
+                let first = match self.resources.next_ids.get(slot)? {
                     Some(next) => Some(*next),
                     None => ProgramId::first(slot),
                 };
@@ -283,7 +287,7 @@ impl<M: Machine> Kernel<'_, M> {
                 Some((id, id.next()?))
             })
             .ok_or(CallError::NoMemory)?;
-        if let Some(place) = self.objects.next_ids.get_mut(id.slot()) {
+        if let Some(place) = self.resources.next_ids.get_mut(id.slot()) {
             *place = Some(next);
         }
 
@@ -294,7 +298,7 @@ impl<M: Machine> Kernel<'_, M> {
             payer: id,
         };
         let map = PageMap::for_program(&mut tables, self.own_map)?;
-        if let Some(place) = self.objects.programs.get_mut(id.slot()) {
+        if let Some(place) = self.resources.programs.get_mut(id.slot()) {
             *place = Some(Program {
                 id,
                 state: State::New,
@@ -357,7 +361,7 @@ impl<M: Machine> Kernel<'_, M> {
     }
 
     fn start(&mut self, id: ProgramId, level: Level, number: u64) {
-        if let Some(program) = self.objects.program(id) {
+        if let Some(program) = self.resources.program(id) {
             program.state = State::Ready;
             program.level = level;
             program.context.general.rdi = number;
@@ -367,10 +371,10 @@ impl<M: Machine> Kernel<'_, M> {
 
     /// Returns a program that did not start yet.
     fn new_program(&mut self, id: ProgramId, program: Index) -> Result<ProgramId, CallError> {
-        let Access::Program(new) = self.objects.access(id, program) else {
+        let Access::Program(new) = self.resources.access(id, program) else {
             return Err(CallError::NoAccess);
         };
-        match self.objects.program(new) {
+        match self.resources.program(new) {
             Some(program) if program.state == State::New => Ok(new),
             _ => Err(CallError::NoAccess),
         }
@@ -385,12 +389,12 @@ impl<M: Machine> Kernel<'_, M> {
     ) -> Result<Output, CallError> {
         self.check(id, device, Access::DeviceRight)?;
         let port = self.port(id, port)?;
-        let mut interrupts = self.objects.interrupts.iter();
+        let mut interrupts = self.resources.interrupts.iter();
         let number = interrupts
             .position(Option::is_none)
             .ok_or(CallError::NoMemory)?;
         let mark = self.use_mark(id, port, mark)?;
-        if let Some(interrupt) = self.objects.interrupts.get_mut(number) {
+        if let Some(interrupt) = self.resources.interrupts.get_mut(number) {
             *interrupt = Some(mark);
         }
         let (address, value) = self.machine.interrupt_message(number);

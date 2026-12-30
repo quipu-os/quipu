@@ -4,8 +4,8 @@
 
 use ::messages::call::{CallError, Index, Message, NEVER, Output, Received, Rights};
 
-use super::objects::{Access, MARKS_OF_PROGRAM, Mark, PORTS_OF_PROGRAM, Port, State};
 use super::pool::Key;
+use super::resources::{Access, MARKS_OF_PROGRAM, Mark, PORTS_OF_PROGRAM, Port, State};
 use super::{CallResult, Kernel};
 use crate::machine::Machine;
 use crate::memory::ProgramId;
@@ -25,7 +25,7 @@ impl<M: Machine> Kernel<'_, M> {
             None => self.check_free_place(id)?,
         }
         let port = self.port_of(mark).ok_or(CallError::OtherStopped)?;
-        let receiver = self.objects.ports.get_mut(port);
+        let receiver = self.resources.ports.get_mut(port);
         let receiver = receiver.and_then(|port| port.receiver.take());
         if let Some(receiver) = receiver {
             self.deliver(id, receiver, mark, message);
@@ -49,7 +49,7 @@ impl<M: Machine> Kernel<'_, M> {
         // of now leaves the places of its accesses.
         let mut free = 2_usize;
         if let Some((index, message)) = answer {
-            if !matches!(self.objects.access(id, index), Access::Answer(_)) {
+            if !matches!(self.resources.access(id, index), Access::Answer(_)) {
                 return Err(CallError::NoAccess);
             }
             free = free.saturating_sub(1);
@@ -61,7 +61,7 @@ impl<M: Machine> Kernel<'_, M> {
                 free = free.saturating_sub(1);
             }
         }
-        if !self.objects.has_free(id, free) {
+        if !self.resources.has_free(id, free) {
             return Err(CallError::TableFull);
         }
         let sender = answer.and_then(|(index, message)| self.answer(id, index, message));
@@ -72,7 +72,7 @@ impl<M: Machine> Kernel<'_, M> {
             }
             return Ok(None);
         }
-        if let Some(port) = self.objects.ports.get_mut(port) {
+        if let Some(port) = self.resources.ports.get_mut(port) {
             port.receiver = Some(id);
         }
         self.wait(id, State::Receives(port), sender);
@@ -93,7 +93,7 @@ impl<M: Machine> Kernel<'_, M> {
 
     pub(super) fn port_new(&mut self, id: ProgramId) -> Result<Output, CallError> {
         self.check_free_place(id)?;
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         if program.ports >= PORTS_OF_PROGRAM {
             return Err(CallError::NoMemory);
         }
@@ -102,8 +102,8 @@ impl<M: Machine> Kernel<'_, M> {
             maker: Some(id),
             ..Port::default()
         };
-        let Some(port) = self.objects.ports.add(port) else {
-            self.port_goes_away(Some(id));
+        let Some(port) = self.resources.ports.add(port) else {
+            self.uncount_port(Some(id));
             return Err(CallError::NoMemory);
         };
         Ok(self.give(id, Access::Port(port)).into())
@@ -127,7 +127,7 @@ impl<M: Machine> Kernel<'_, M> {
         index: Index,
         rights: Rights,
     ) -> Result<Output, CallError> {
-        let mut access = self.objects.access(id, index);
+        let mut access = self.resources.access(id, index);
         if let Access::Memory(_, old) = &mut access {
             *old = old.and(rights);
             if !old.contain(Rights::READ) {
@@ -138,7 +138,7 @@ impl<M: Machine> Kernel<'_, M> {
         match access {
             Access::Connection(mark) => self.add_user(mark),
             Access::Memory(block, _) => {
-                if let Some(block) = self.objects.blocks.get_mut(block) {
+                if let Some(block) = self.resources.blocks.get_mut(block) {
                     block.users = block.users.saturating_add(1);
                 }
             }
@@ -153,7 +153,7 @@ impl<M: Machine> Kernel<'_, M> {
 
     pub(super) fn access_drop(&mut self, id: ProgramId, index: Index) -> Result<Output, CallError> {
         self.check_exists(id, index)?;
-        let access = self.objects.take(id, index);
+        let access = self.resources.take(id, index);
         self.release(access);
         Ok(Output::default())
     }
@@ -167,7 +167,7 @@ impl<M: Machine> Kernel<'_, M> {
     ) -> Result<Output, CallError> {
         let port = self.port(id, port)?;
         let mark = self.use_mark(id, port, number)?;
-        if let Some(mark) = self.objects.marks.get_mut(mark) {
+        if let Some(mark) = self.resources.marks.get_mut(mark) {
             mark.timer = time;
         }
         self.next_timer = self.next_timer.min(time);
@@ -181,8 +181,8 @@ impl<M: Machine> Kernel<'_, M> {
             return;
         }
         let mut next = NEVER;
-        for key in self.objects.marks.keys() {
-            let Some(mark) = self.objects.marks.get_mut(key) else {
+        for key in self.resources.marks.keys() {
+            let Some(mark) = self.resources.marks.get_mut(key) else {
                 continue;
             };
             if mark.timer > self.now {
@@ -197,7 +197,7 @@ impl<M: Machine> Kernel<'_, M> {
 
     /// Sends a notice. Without its port, the notice goes away.
     pub(super) fn notice(&mut self, key: Key<Mark>, number: u64) {
-        let Some(mark) = self.objects.marks.get_mut(key) else {
+        let Some(mark) = self.resources.marks.get_mut(key) else {
             return;
         };
         let Some(port_key) = mark.port else {
@@ -208,7 +208,7 @@ impl<M: Machine> Kernel<'_, M> {
             return;
         }
         mark.notice = Some(number);
-        let Some(port) = self.objects.ports.get_mut(port_key) else {
+        let Some(port) = self.resources.ports.get_mut(port_key) else {
             return;
         };
         let last = port.notices.last.replace(key);
@@ -216,7 +216,7 @@ impl<M: Machine> Kernel<'_, M> {
             port.notices.first = Some(key);
         }
         let receiver = port.receiver.take();
-        if let Some(last) = last.and_then(|last| self.objects.marks.get_mut(last)) {
+        if let Some(last) = last.and_then(|last| self.resources.marks.get_mut(last)) {
             last.next_notice = Some(key);
         }
         if let Some(receiver) = receiver {
@@ -233,10 +233,10 @@ impl<M: Machine> Kernel<'_, M> {
         port: Key<Port>,
         number: u64,
     ) -> Result<Key<Mark>, CallError> {
-        let first = self.objects.ports.get(port).and_then(|port| port.marks);
+        let first = self.resources.ports.get(port).and_then(|port| port.marks);
         let mut next = first;
         while let Some(key) = next {
-            let Some(mark) = self.objects.marks.get_mut(key) else {
+            let Some(mark) = self.resources.marks.get_mut(key) else {
                 break;
             };
             if mark.number == number {
@@ -245,7 +245,7 @@ impl<M: Machine> Kernel<'_, M> {
             }
             next = mark.next;
         }
-        let program = self.objects.program(id).ok_or(CallError::NoAccess)?;
+        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
         if program.marks >= MARKS_OF_PROGRAM {
             return Err(CallError::NoMemory);
         }
@@ -254,11 +254,11 @@ impl<M: Machine> Kernel<'_, M> {
             next: first,
             ..Mark::new(port, number, id)
         };
-        let key = self.objects.marks.add(mark).ok_or(CallError::NoMemory)?;
-        if let Some(program) = self.objects.program(id) {
+        let key = self.resources.marks.add(mark).ok_or(CallError::NoMemory)?;
+        if let Some(program) = self.resources.program(id) {
             program.marks = program.marks.saturating_add(1);
         }
-        if let Some(port) = self.objects.ports.get_mut(port) {
+        if let Some(port) = self.resources.ports.get_mut(port) {
             port.marks = Some(key);
         }
         Ok(key)
@@ -266,32 +266,35 @@ impl<M: Machine> Kernel<'_, M> {
 
     /// Removes a user from a mark.
     pub(super) fn end_mark(&mut self, key: Key<Mark>) {
-        if let Some(mark) = self.objects.marks.get_mut(key) {
+        if let Some(mark) = self.resources.marks.get_mut(key) {
             mark.users = mark.users.saturating_sub(1);
         }
         self.remove_unused_mark(key);
     }
 
     fn add_user(&mut self, key: Key<Mark>) {
-        if let Some(mark) = self.objects.marks.get_mut(key) {
+        if let Some(mark) = self.resources.marks.get_mut(key) {
             mark.users = mark.users.saturating_add(1);
         }
     }
 
     fn remove_unused_mark(&mut self, key: Key<Mark>) {
-        let Some(mark) = self.objects.marks.get(key) else {
+        let Some(mark) = self.resources.marks.get(key) else {
             return;
         };
         if mark.users != 0 || mark.notice.is_some() || mark.timer != NEVER {
             return;
         }
-        let Some(mark) = self.objects.marks.remove(key) else {
+        let Some(mark) = self.resources.marks.remove(key) else {
             return;
         };
-        if let Some(maker) = self.objects.program(mark.maker) {
+        if let Some(maker) = self.resources.program(mark.maker) {
             maker.marks = maker.marks.saturating_sub(1);
         }
-        let Some(port) = mark.port.and_then(|port| self.objects.ports.get_mut(port)) else {
+        let Some(port) = mark
+            .port
+            .and_then(|port| self.resources.ports.get_mut(port))
+        else {
             return;
         };
         if port.marks == Some(key) {
@@ -299,7 +302,7 @@ impl<M: Machine> Kernel<'_, M> {
             return;
         }
         let mut other = port.marks;
-        while let Some(before) = other.and_then(|other| self.objects.marks.get_mut(other)) {
+        while let Some(before) = other.and_then(|other| self.resources.marks.get_mut(other)) {
             if before.next == Some(key) {
                 before.next = mark.next;
                 return;
@@ -326,20 +329,20 @@ impl<M: Machine> Kernel<'_, M> {
     }
 
     fn close_port(&mut self, key: Key<Port>) {
-        let Some(port) = self.objects.ports.remove(key) else {
+        let Some(port) = self.resources.ports.remove(key) else {
             return;
         };
-        self.port_goes_away(port.maker);
+        self.uncount_port(port.maker);
         let mut sender = port.senders.first;
         while let Some(id) = sender {
-            let program = self.objects.program(id);
+            let program = self.resources.program(id);
             sender = program.and_then(|program| program.next.take());
             self.set_result(id, Err(CallError::OtherStopped));
             self.make_ready(id);
         }
         let mut next = port.marks;
         while let Some(key) = next {
-            let Some(mark) = self.objects.marks.get_mut(key) else {
+            let Some(mark) = self.resources.marks.get_mut(key) else {
                 return;
             };
             next = mark.next.take();
@@ -347,7 +350,7 @@ impl<M: Machine> Kernel<'_, M> {
             mark.notice = None;
             mark.next_notice = None;
             mark.timer = NEVER;
-            for interrupt in &mut self.objects.interrupts {
+            for interrupt in &mut self.resources.interrupts {
                 if *interrupt == Some(key) {
                     *interrupt = None;
                     mark.users = mark.users.saturating_sub(1);
@@ -357,8 +360,8 @@ impl<M: Machine> Kernel<'_, M> {
         }
     }
 
-    fn port_goes_away(&mut self, maker: Option<ProgramId>) {
-        if let Some(maker) = maker.and_then(|maker| self.objects.program(maker)) {
+    fn uncount_port(&mut self, maker: Option<ProgramId>) {
+        if let Some(maker) = maker.and_then(|maker| self.resources.program(maker)) {
             maker.ports = maker.ports.saturating_sub(1);
         }
     }
@@ -373,9 +376,9 @@ impl<M: Machine> Kernel<'_, M> {
     ) {
         // The access moves first. When it is the last connection of the mark,
         // the receiver has it then.
-        let mark = self.objects.marks.get(mark).map_or(0, |mark| mark.number);
+        let mark = self.resources.marks.get(mark).map_or(0, |mark| mark.number);
         let message = self.move_access(sender, receiver, message);
-        let answer = self.objects.put(receiver, Access::Answer(sender));
+        let answer = self.resources.put(receiver, Access::Answer(sender));
         let output = Output {
             message,
             received: Some(Received { mark, answer }),
@@ -385,7 +388,7 @@ impl<M: Machine> Kernel<'_, M> {
 
     /// Gives an answer, and returns the program that waited for it.
     fn answer(&mut self, id: ProgramId, index: Index, message: Message) -> Option<ProgramId> {
-        let Access::Answer(sender) = self.objects.take(id, index) else {
+        let Access::Answer(sender) = self.resources.take(id, index) else {
             return None;
         };
         if self.waits_for_answer(sender) {
@@ -394,7 +397,7 @@ impl<M: Machine> Kernel<'_, M> {
             return Some(sender);
         }
         if let Some(index) = message.access {
-            let access = self.objects.take(id, index);
+            let access = self.resources.take(id, index);
             self.release(access);
         }
         None
@@ -403,8 +406,8 @@ impl<M: Machine> Kernel<'_, M> {
     /// Moves the access of a message to the receiver, which has a free place.
     fn move_access(&mut self, from: ProgramId, to: ProgramId, message: Message) -> Message {
         let access = message.access.and_then(|index| {
-            let access = self.objects.take(from, index);
-            self.objects.put(to, access)
+            let access = self.resources.take(from, index);
+            self.resources.put(to, access)
         });
         Message { access, ..message }
     }
@@ -412,13 +415,13 @@ impl<M: Machine> Kernel<'_, M> {
     /// Gives the first notice of a port to a program. Returns `false` when there
     /// is none.
     fn give_notice(&mut self, receiver: ProgramId, port: Key<Port>) -> bool {
-        let Some(port) = self.objects.ports.get_mut(port) else {
+        let Some(port) = self.resources.ports.get_mut(port) else {
             return false;
         };
         let Some(key) = port.notices.first else {
             return false;
         };
-        let Some(mark) = self.objects.marks.get_mut(key) else {
+        let Some(mark) = self.resources.marks.get_mut(key) else {
             return false;
         };
         port.notices.first = mark.next_notice.take();
@@ -441,13 +444,13 @@ impl<M: Machine> Kernel<'_, M> {
     /// Gives the message of the first sender in the queue to a program. Returns
     /// `false` when there is none.
     fn give_message(&mut self, receiver: ProgramId, port: Key<Port>) -> bool {
-        let Some(port) = self.objects.ports.get_mut(port) else {
+        let Some(port) = self.resources.ports.get_mut(port) else {
             return false;
         };
         let Some(sender) = port.senders.first else {
             return false;
         };
-        let Some(Some(program)) = self.objects.programs.get_mut(sender.slot()) else {
+        let Some(Some(program)) = self.resources.programs.get_mut(sender.slot()) else {
             return false;
         };
         port.senders.first = program.next.take();
@@ -463,14 +466,14 @@ impl<M: Machine> Kernel<'_, M> {
     }
 
     fn add_sender(&mut self, port: Key<Port>, sender: ProgramId) {
-        let Some(port) = self.objects.ports.get_mut(port) else {
+        let Some(port) = self.resources.ports.get_mut(port) else {
             return;
         };
         let last = port.senders.last.replace(sender);
         if last.is_none() {
             port.senders.first = Some(sender);
         }
-        if let Some(last) = last.and_then(|last| self.objects.program(last)) {
+        if let Some(last) = last.and_then(|last| self.resources.program(last)) {
             last.next = Some(sender);
         }
     }
@@ -478,7 +481,7 @@ impl<M: Machine> Kernel<'_, M> {
     /// Removes a program that stops from the queue of a port.
     pub(super) fn remove_sender(&mut self, mark: Key<Mark>, sender: ProgramId) {
         let next = self
-            .objects
+            .resources
             .program(sender)
             .and_then(|program| program.next.take());
         let Some(key) = self.port_of(mark) else {
@@ -486,18 +489,18 @@ impl<M: Machine> Kernel<'_, M> {
         };
         let mut before = None;
         let mut other = self
-            .objects
+            .resources
             .ports
             .get(key)
             .and_then(|port| port.senders.first);
         while let Some(id) = other.filter(|id| *id != sender) {
             before = Some(id);
-            other = self.objects.program(id).and_then(|program| program.next);
+            other = self.resources.program(id).and_then(|program| program.next);
         }
-        if let Some(program) = before.and_then(|before| self.objects.program(before)) {
+        if let Some(program) = before.and_then(|before| self.resources.program(before)) {
             program.next = next;
         }
-        if let Some(port) = self.objects.ports.get_mut(key) {
+        if let Some(port) = self.resources.ports.get_mut(key) {
             if before.is_none() {
                 port.senders.first = next;
             }
@@ -510,13 +513,13 @@ impl<M: Machine> Kernel<'_, M> {
     /// Stops the turn of a program, which waits now. The program in `other` is
     /// ready because of this.
     fn wait(&mut self, id: ProgramId, state: State, other: Option<ProgramId>) {
-        let Some(program) = self.objects.program(id) else {
+        let Some(program) = self.resources.program(id) else {
             return;
         };
         program.state = state;
         let level = program.level;
         let same_level = other
-            .and_then(|other| self.objects.program(other))
+            .and_then(|other| self.resources.program(other))
             .filter(|other| other.level == level);
         if let Some(other) = same_level {
             other.state = State::Ready;
@@ -532,7 +535,7 @@ impl<M: Machine> Kernel<'_, M> {
 
     /// Continues a program that waited.
     fn make_ready(&mut self, id: ProgramId) {
-        if let Some(program) = self.objects.program(id) {
+        if let Some(program) = self.resources.program(id) {
             program.state = State::Ready;
             let level = program.level;
             self.schedule.add(level, id.slot());
@@ -540,30 +543,30 @@ impl<M: Machine> Kernel<'_, M> {
     }
 
     fn waits_for_answer(&mut self, id: ProgramId) -> bool {
-        let program = self.objects.program(id);
+        let program = self.resources.program(id);
         program.is_some_and(|program| program.state == State::WaitsForAnswer)
     }
 
     pub(super) fn port(&self, id: ProgramId, index: Index) -> Result<Key<Port>, CallError> {
-        match self.objects.access(id, index) {
+        match self.resources.access(id, index) {
             Access::Port(port) => Ok(port),
             _ => Err(CallError::NoAccess),
         }
     }
 
     fn connection(&self, id: ProgramId, index: Index) -> Result<Key<Mark>, CallError> {
-        match self.objects.access(id, index) {
+        match self.resources.access(id, index) {
             Access::Connection(mark) => Ok(mark),
             _ => Err(CallError::NoAccess),
         }
     }
 
     fn port_of(&self, mark: Key<Mark>) -> Option<Key<Port>> {
-        self.objects.marks.get(mark)?.port
+        self.resources.marks.get(mark)?.port
     }
 
     fn check_exists(&self, id: ProgramId, index: Index) -> Result<(), CallError> {
-        if self.objects.access(id, index) == Access::Empty {
+        if self.resources.access(id, index) == Access::Empty {
             Err(CallError::NoAccess)
         } else {
             Ok(())

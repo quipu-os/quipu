@@ -7,7 +7,7 @@
 //! writes the registers of the next program to the place from which the
 //! processor loads them.
 
-use kernel_logic::kernel::{Kernel, Next, Objects};
+use kernel_logic::kernel::{Kernel, Next, Resources};
 use messages::Fault;
 use messages::call::NEVER;
 
@@ -31,7 +31,7 @@ struct Programs {
 
 // Only `start` and `enter` use these two. They run one after the other, because
 // nothing interrupts the kernel while it works.
-static mut OBJECTS: Objects = Objects::new();
+static mut RESOURCES: Resources = Resources::new();
 static mut PROGRAMS: Option<Programs> = None;
 
 /// Starts the launcher. This function returns only with an error.
@@ -43,11 +43,11 @@ pub(super) fn start(memory: Memory, timer: Timer, files: &StartFiles) -> StartEr
     let hardware = Hardware::new(parts.direct, parts.end, maps);
     // SAFETY: The kernel calls this function one time, so this is the only
     // reference.
-    let Some(objects) = (unsafe { (&raw mut OBJECTS).as_mut() }) else {
+    let Some(resources) = (unsafe { (&raw mut RESOURCES).as_mut() }) else {
         return StartError::NoMemory;
     };
     let mut kernel = Kernel::new(
-        objects,
+        resources,
         parts.memory,
         hardware,
         parts.map,
@@ -103,10 +103,10 @@ impl Programs {
     fn run_next(&mut self, frame: &mut Frame) {
         loop {
             match self.kernel.next(clock::now()) {
-                Next::Run(run) => {
-                    frame.set_context(run.context);
-                    let until = run.until;
-                    self.kernel.machine().maps.enter(&run);
+                Next::Run(turn) => {
+                    frame.set_context(turn.context);
+                    let until = turn.until;
+                    self.kernel.machine().maps.enter(&turn);
                     self.set_alarm(until);
                     return;
                 }

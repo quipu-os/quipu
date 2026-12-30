@@ -4,14 +4,14 @@
 
 use kernel_tests::{BAD_STACK, Role};
 use program::messages::call::{CallError, Index, Level, Message, PAGE_SIZE, Rights, Use};
-use program::messages::start::LOG_RIGHT;
+use program::messages::start::{LOG_RIGHT, SCREEN};
 use program::messages::{Fault, Stopped};
 use program::{
     access_copy, access_drop, line, memory_new, port_new, program_give, program_start,
     program_stop, receive, send, time, timer,
 };
 
-use crate::tools::{Starter, map, number};
+use crate::tools::{Starter, info, map, number};
 
 /// The kernel can have this number of programs at the same time, with the
 /// launcher.
@@ -55,7 +55,7 @@ pub(crate) fn no_access() {
 
 /// What a program does that is not permitted, and the fault that the launcher
 /// must get. The place in the list is the number for `Role::Fail`.
-const FAULTS: [(&str, Fault); 18] = [
+const FAULTS: [(&str, Fault); 19] = [
     ("read from the address 0", Fault::Read),
     ("write to an address without memory", Fault::Write),
     ("write to its code", Fault::Write),
@@ -80,6 +80,7 @@ const FAULTS: [(&str, Fault); 18] = [
     ("fill its stack", Fault::Write),
     ("write to memory that it removed", Fault::Write),
     ("stop after each instruction", Fault::Instruction(1)),
+    ("use the old registers for numbers", Fault::Instruction(7)),
 ];
 
 pub(crate) fn faults() {
@@ -162,7 +163,11 @@ pub(crate) fn registers() {
 
 /// Returns how many pages one program can get when it has no limit.
 fn free_pages(starter: &Starter) -> u32 {
-    let program = starter.make(1 << 40, 1);
+    take_memory(starter, starter.make(1 << 40, 1))
+}
+
+/// Starts a program that takes memory until an error comes.
+fn take_memory(starter: &Starter, program: Index) -> u32 {
     program_start(program, Level::Program, Role::TakeMemory.start_number(0)).unwrap();
     let Stopped::Finished(pages) = starter.wait() else {
         panic!("the program must get an error and not stop");
@@ -200,4 +205,13 @@ pub(crate) fn ten_thousand_starts() {
     let (end, _) = time();
     line!("one start needs {} µs", (end - start) / 10_000_000);
     assert_eq!(free_pages(&starter), before, "the kernel lost memory");
+
+    // The memory of the start image never belongs to a program, because the
+    // kernel cannot write to it.
+    let program = starter.make(1 << 40, 1);
+    for (access, _) in info().files() {
+        access_drop(access).unwrap();
+    }
+    access_drop(SCREEN).unwrap();
+    assert_eq!(take_memory(&starter, program), before);
 }

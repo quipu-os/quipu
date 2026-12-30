@@ -72,9 +72,14 @@ pub struct File<'text> {
     pub size: u64,
 }
 
-/// The kernel cannot give this to the launcher, because a part is too large.
+/// The kernel cannot give this to the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TooLarge;
+pub enum InfoError {
+    /// There are too many files, or a text is too long.
+    TooLarge,
+    /// A file has no name.
+    NoName,
+}
 
 /// The page with the information for the launcher.
 #[derive(Clone, Copy, Debug)]
@@ -149,7 +154,7 @@ pub fn write<'text>(
     screen: Option<Screen>,
     command_line: &str,
     files: impl IntoIterator<Item = File<'text>>,
-) -> Result<(), TooLarge> {
+) -> Result<(), InfoError> {
     page.fill(0);
     if let Some(screen) = screen {
         let [red, green, blue] = screen.colors;
@@ -166,29 +171,32 @@ pub fn write<'text>(
         }
     }
     if command_line.len() > COMMAND_LINE_SIZE {
-        return Err(TooLarge);
+        return Err(InfoError::TooLarge);
     }
-    let size = u64::try_from(command_line.len()).map_err(|_| TooLarge)?;
+    let size = u64::try_from(command_line.len()).map_err(|_| InfoError::TooLarge)?;
     put(page, LINE_SIZE_PLACE, &size.to_le_bytes())?;
     put(page, LINE_PLACE, command_line.as_bytes())?;
     let mut places = (FILES_PLACE..).step_by(FILE_SIZE).take(FILES);
     for file in files {
-        if file.name.is_empty() || file.name.len() > NAME_SIZE {
-            return Err(TooLarge);
+        if file.name.is_empty() {
+            return Err(InfoError::NoName);
         }
-        let place = places.next().ok_or(TooLarge)?;
+        if file.name.len() > NAME_SIZE {
+            return Err(InfoError::TooLarge);
+        }
+        let place = places.next().ok_or(InfoError::TooLarge)?;
         put(page, place, file.name.as_bytes())?;
-        let place = place.checked_add(NAME_SIZE).ok_or(TooLarge)?;
+        let place = place.checked_add(NAME_SIZE).ok_or(InfoError::TooLarge)?;
         put(page, place, &file.size.to_le_bytes())?;
     }
     Ok(())
 }
 
-fn put(page: &mut [u8], place: usize, bytes: &[u8]) -> Result<(), TooLarge> {
-    let target = page.get_mut(place..).ok_or(TooLarge)?;
+fn put(page: &mut [u8], place: usize, bytes: &[u8]) -> Result<(), InfoError> {
+    let target = page.get_mut(place..).ok_or(InfoError::TooLarge)?;
     target
         .get_mut(..bytes.len())
-        .ok_or(TooLarge)?
+        .ok_or(InfoError::TooLarge)?
         .copy_from_slice(bytes);
     Ok(())
 }
@@ -200,7 +208,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
 
-    use super::{File, INFO_SIZE, Info, Screen, TooLarge, write};
+    use super::{File, INFO_SIZE, Info, InfoError, Screen, write};
 
     const SCREEN: Screen = Screen {
         width: 1280,
@@ -262,14 +270,20 @@ mod tests {
         assert!(info.files().all(|(_, other)| other == file));
 
         let too_many = write(&mut page, None, "", [file; 33]);
-        assert_eq!(too_many, Err(TooLarge));
-        assert_eq!(write(&mut page, None, &(line + "x"), []), Err(TooLarge));
-        for name in [String::new(), "x".repeat(57)] {
+        assert_eq!(too_many, Err(InfoError::TooLarge));
+        assert_eq!(
+            write(&mut page, None, &(line + "x"), []),
+            Err(InfoError::TooLarge)
+        );
+        for (name, error) in [
+            (String::new(), InfoError::NoName),
+            ("x".repeat(57), InfoError::TooLarge),
+        ] {
             let file = File {
                 name: &name,
                 size: 0,
             };
-            assert_eq!(write(&mut page, None, "", [file]), Err(TooLarge));
+            assert_eq!(write(&mut page, None, "", [file]), Err(error));
         }
     }
 }

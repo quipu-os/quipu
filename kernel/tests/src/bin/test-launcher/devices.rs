@@ -4,12 +4,12 @@
 //! tests: <https://www.qemu.org/docs/master/specs/edu.html>.
 
 use program::messages::call::{CallError, PAGE_SIZE, Use};
-use program::messages::start::{DEVICE_RIGHT, LOG_RIGHT};
+use program::messages::start::{DEVICE_RIGHT, LOG_RIGHT, SCREEN};
 use program::{
     access_drop, interrupt_new, line, memory_device, memory_new_for_device, port_new, receive,
 };
 
-use crate::tools::{map, number, set_number};
+use crate::tools::{info, map, number, set_number};
 
 const EDU: u32 = 0x11e8_1234;
 
@@ -47,7 +47,19 @@ impl Registers {
     }
 }
 
+/// Writes a point to the last line of the screen and reads it again.
+fn check_screen() {
+    let screen = info().screen().unwrap();
+    line!("the screen has {} x {} points", screen.width, screen.height);
+    let size = (screen.offset + screen.pitch * screen.height).next_multiple_of(PAGE_SIZE);
+    let pages = map(SCREEN, size, Use::ReadWrite);
+    let last_page = pages.wrapping_add(usize::try_from((size - PAGE_SIZE) / 8).unwrap());
+    set_number(last_page, 0, 0x00ff_8040_0010_2030);
+    assert_eq!(number(last_page, 0), 0x00ff_8040_0010_2030);
+}
+
 pub(crate) fn device_and_interrupt() {
+    check_screen();
     let refused = memory_device(LOG_RIGHT, 0, 0);
     assert_eq!(refused, Err(CallError::NoAccess));
     // The memory of the machine is not a device.

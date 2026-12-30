@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A fixed number of places for the objects of the kernel.
+//! A fixed number of places for the resources of the kernel.
 //!
-//! The kernel never asks for memory for its own objects while it runs. Each
+//! The kernel never asks for memory for its own resources while it runs. Each
 //! program can make only a part of them, so one program cannot use all places.
 
 use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
 use core::num::NonZeroU16;
 
-/// The place of an object in its pool. The first place has the number 1, so that
+/// The place of a resource in its pool. The first place has the number 1, so that
 /// a missing key needs no more memory than a key.
 pub(super) struct Key<T> {
     number: NonZeroU16,
@@ -55,7 +55,7 @@ impl<T> Debug for Key<T> {
 
 #[derive(Debug)]
 pub(super) struct Pool<T, const SIZE: usize> {
-    objects: [Option<T>; SIZE],
+    resources: [Option<T>; SIZE],
     /// For a place that was used before and is free now: the next free place.
     next: [Option<Key<T>>; SIZE],
     first_free: Option<Key<T>>,
@@ -66,18 +66,18 @@ pub(super) struct Pool<T, const SIZE: usize> {
 impl<T, const SIZE: usize> Pool<T, SIZE> {
     pub(super) const fn new() -> Self {
         Self {
-            objects: [const { None }; SIZE],
+            resources: [const { None }; SIZE],
             next: [const { None }; SIZE],
             first_free: None,
             end: 0,
         }
     }
 
-    /// Adds an object. Returns `None` when there is no free place.
-    pub(super) fn add(&mut self, object: T) -> Option<Key<T>> {
+    /// Adds a resource. Returns `None` when there is no free place.
+    pub(super) fn add(&mut self, resource: T) -> Option<Key<T>> {
         let key = self.first_free.unwrap_or_else(|| Key::new(self.end));
-        let place = self.objects.get_mut(key.place())?;
-        *place = Some(object);
+        let place = self.resources.get_mut(key.place())?;
+        *place = Some(resource);
         if self.first_free.is_some() {
             let next = self.next.get_mut(key.place());
             self.first_free = next.and_then(Option::take);
@@ -92,33 +92,33 @@ impl<T, const SIZE: usize> Pool<T, SIZE> {
     }
 
     pub(super) fn remove(&mut self, key: Key<T>) -> Option<T> {
-        let object = self.objects.get_mut(key.place()).and_then(Option::take)?;
+        let resource = self.resources.get_mut(key.place()).and_then(Option::take)?;
         if let Some(next) = self.next.get_mut(key.place()) {
             *next = self.first_free;
             self.first_free = Some(key);
         }
-        Some(object)
+        Some(resource)
     }
 
     pub(super) fn get(&self, key: Key<T>) -> Option<&T> {
-        self.objects.get(key.place())?.as_ref()
+        self.resources.get(key.place())?.as_ref()
     }
 
     pub(super) fn get_mut(&mut self, key: Key<T>) -> Option<&mut T> {
-        self.objects.get_mut(key.place())?.as_mut()
+        self.resources.get_mut(key.place())?.as_mut()
     }
 
-    /// Returns the key of each object.
+    /// Returns the key of each resource.
     pub(super) fn keys(&self) -> impl Iterator<Item = Key<T>> + use<T, SIZE> {
-        // The objects can change while the caller uses the iterator, so it gives
+        // The resources can change while the caller uses the iterator, so it gives
         // each place that was used one time.
         (0..self.end).map(Key::new)
     }
 
-    /// Returns the number of objects.
+    /// Returns the number of resources.
     #[cfg(test)]
     pub(super) fn count(&self) -> usize {
-        self.objects.iter().flatten().count()
+        self.resources.iter().flatten().count()
     }
 }
 
@@ -127,9 +127,9 @@ mod tests {
     use super::Pool;
 
     #[test]
-    fn object_stays_at_its_key_until_it_is_removed() {
+    fn resource_stays_at_its_key_until_it_is_removed() {
         let mut pool = Pool::<u32, 3>::new();
-        let [first, second, third] = [1, 2, 3].map(|object| pool.add(object).unwrap());
+        let [first, second, third] = [1, 2, 3].map(|resource| pool.add(resource).unwrap());
         assert!(pool.is_full());
         assert_eq!(pool.add(4), None);
 
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(pool.get(third), Some(&3));
         assert!(!pool.is_full());
 
-        let [fifth, sixth] = [5, 6].map(|object| pool.add(object).unwrap());
+        let [fifth, sixth] = [5, 6].map(|resource| pool.add(resource).unwrap());
         assert_eq!(pool.add(7), None);
         assert_eq!(
             [fifth, sixth, third].map(|key| *pool.get(key).unwrap()),

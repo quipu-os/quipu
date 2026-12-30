@@ -10,8 +10,8 @@
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::fmt::{Display, Formatter, Result as FormatResult};
 
-use kernel_logic::kernel::Run;
-use kernel_logic::memory::ProgramId;
+use kernel_logic::active::ActiveMap;
+use kernel_logic::kernel::Turn;
 use kernel_logic::pages::Page;
 
 use super::processor::{
@@ -41,9 +41,6 @@ const NO_ACCESS: u64 = 1 << 21;
 /// last program went (IBPB).
 const PREDICTION: u32 = 0x49;
 const FORGET: u64 = 1;
-
-/// In the register for the memory map: the address cache keeps its entries.
-const KEEP_CACHE: u64 = 1 << 63;
 
 /// The functions that this processor has.
 #[derive(Clone, Copy)]
@@ -132,41 +129,29 @@ impl Display for Protection {
     }
 }
 
-/// The memory map that the processor uses now.
+/// The memory map that the processor uses, and the protection for each change.
 pub(super) struct Maps {
     protection: Protection,
-    kernel: Page,
-    active: Page,
-    /// The program that ran before.
-    last: Option<ProgramId>,
+    active: ActiveMap,
 }
 
 impl Maps {
     pub(super) const fn new(protection: Protection, kernel: Page) -> Self {
         Self {
             protection,
-            kernel,
-            active: kernel,
-            last: None,
+            active: ActiveMap::new(kernel),
         }
     }
 
     /// Prepares the processor for a program.
-    pub(super) fn enter(&mut self, run: &Run) {
-        if self.active != run.map || run.new_map {
-            let mut value = run.map.address();
-            if self.protection.has(CACHE_NUMBERS) {
-                value |= run.cache_number;
-                if !run.new_map {
-                    value |= KEEP_CACHE;
-                }
-            }
+    pub(super) fn enter(&mut self, turn: &Turn) {
+        let has_cache_numbers = self.protection.has(CACHE_NUMBERS);
+        let change = self.active.enter(turn, has_cache_numbers);
+        if let Some(map) = change.map {
             // SAFETY: The upper half of each map is the one of the kernel.
-            unsafe { use_map(value) }
-            self.active = run.map;
+            unsafe { use_map(map) }
         }
-        if self.last != Some(run.program) {
-            self.last = Some(run.program);
+        if change.other_program {
             clear_data_segments();
             if self.protection.forget_branches {
                 // SAFETY: The processor has the register and permits the value.
@@ -177,10 +162,9 @@ impl Maps {
 
     /// Stops the use of a map before its pages are free.
     pub(super) fn leave(&mut self, top: Page) {
-        if self.active == top {
+        if let Some(map) = self.active.leave(top) {
             // SAFETY: This is the map from the start of the kernel.
-            unsafe { use_map(self.kernel.address()) }
-            self.active = self.kernel;
+            unsafe { use_map(map) }
         }
     }
 }

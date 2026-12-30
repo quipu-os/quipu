@@ -16,18 +16,20 @@
 //! }
 //! ```
 //!
-//! The library is empty on Linux, because the kernel calls of Linux are
-//! different. Thus the commands for the full workspace also work there.
+//! On Linux, the library has only the parts without a kernel call, because the
+//! kernel calls of Linux are different. Thus the commands for the full workspace also work there.
 
 #![no_std]
 
 #[cfg(target_os = "none")]
 mod calls;
+mod line;
 #[cfg(target_os = "none")]
 mod log;
 #[cfg(target_os = "none")]
 mod start;
 
+pub use line::Line;
 pub use messages;
 
 #[cfg(target_os = "none")]
@@ -37,4 +39,4 @@ pub use calls::{
     program_new, program_start, program_stop, raw_call, receive, send, stop, time, timer,
 };
 #[cfg(target_os = "none")]
-pub use log::{Line, use_log};
+pub use log::use_log;
