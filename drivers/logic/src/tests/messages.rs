@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use messages::call::Message;
 use messages::disk::{self, DiskError, Request};
 
-use super::machine::{BLOCKS, Simulated, World, send};
+use super::machine::{BLOCKS, NO_RESULT, Simulated, World, send};
 use crate::virtio::DriverError;
 
 const READ: u32 = 0;
@@ -192,7 +192,7 @@ fn driver_stops_when_the_device_breaks_the_rules() {
     let changes: [fn(&mut World); 5] = [
         |world| world.stops = true,
         // The result is missing.
-        |world| world.result = Some(0xff),
+        |world| world.result = Some(NO_RESULT),
         |world| world.result = Some(3),
         // The device completes a different list, or two of them.
         |world| world.completed = (1, 1),
@@ -201,6 +201,7 @@ fn driver_stops_when_the_device_breaks_the_rules() {
     for (number, change) in changes.into_iter().enumerate() {
         let machine = Simulated::new();
         let mut disk = machine.start().unwrap();
+        assert_eq!(send(&mut disk, Request::Flush, None), Ok(0));
         change(&mut machine.0.borrow_mut());
         let message = Message::new(Request::Flush.numbers());
         let result = disk.answer(message);

@@ -65,10 +65,8 @@ impl<M: Memory> Queue<M> {
                 .write_16(place.saturating_add(12), has_next | writes);
             self.memory.write_16(place.saturating_add(14), next);
         }
-        // The list always starts at the buffer 0.
-        let place = u64::from(self.given % BUFFERS).saturating_mul(2);
-        let ring = TO_DEVICE.saturating_add(4);
-        self.memory.write_16(ring.saturating_add(place), 0);
+        // Each place in the first ring has the number of the first buffer of a
+        // list. That is always 0, as in the new memory.
         // This write comes last, because the device can then use the list.
         self.given = self.given.wrapping_add(1);
         self.memory

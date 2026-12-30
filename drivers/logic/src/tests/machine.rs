@@ -42,6 +42,9 @@ const NOTIFY_DISTANCE: u32 = 4;
 
 pub(super) const BLOCKS: u64 = 600;
 
+/// The disk writes no result.
+pub(super) const NO_RESULT: u8 = 0xff;
+
 /// The simulated machine. A test changes a field to make an error.
 #[expect(
     clippy::struct_excessive_bools,
@@ -199,9 +202,14 @@ impl World {
             (0x34, 0x98),
             // The interrupts: two of them, turned off and blocked. The table is
             // at the address 1.
-            (0x98, 0x4001 << 16 | 0x8411),
+            (0x98, 0x4001 << 16 | 0xc011),
             (0x9c, 0x0000_0001),
             (0xa0, 0x0000_0801),
+            // A different capability with the same numbers as a part of virtio.
+            (0xc0, 0x0110_8412),
+            (0xc4, 4),
+            (0xc8, 0x5000),
+            (0xcc, 0x1000),
             // The parts of virtio. The first one is at an address for `in`.
             (0x84, 0x0110_7009),
             (0x88, 0),
@@ -415,7 +423,9 @@ impl World {
         let (address, length, device_writes) = *buffers.last().unwrap();
         assert_eq!((length, device_writes), (1, true));
         let result = self.result.unwrap_or(result);
-        self.normal[usize::try_from(address - NORMAL).unwrap()] = result;
+        if result != NO_RESULT {
+            self.normal[usize::try_from(address - NORMAL).unwrap()] = result;
+        }
 
         let slot = u64::from(self.done % size);
         let entry = usize::try_from(from_device - NORMAL + 4 + 8 * slot).unwrap();

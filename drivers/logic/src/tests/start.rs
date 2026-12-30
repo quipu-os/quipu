@@ -54,7 +54,7 @@ fn machine_without_a_disk_is_an_error() {
 
 #[test]
 fn disk_without_the_registers_of_version_1_is_an_error() {
-    let changes: [fn(&mut World); 7] = [
+    let changes: [fn(&mut World); 8] = [
         // There are no capabilities.
         |world| world.set(0x04, 0x4000 << 16),
         |world| world.set(0x34, 0),
@@ -68,6 +68,7 @@ fn disk_without_the_registers_of_version_1_is_an_error() {
             world.set(0x24, 0);
         },
         |world| world.set(0x7c, 55),
+        |world| world.set(0xb4, 0),
     ];
     for (number, change) in changes.into_iter().enumerate() {
         let result = start_with(change);
@@ -81,7 +82,7 @@ fn list_of_capabilities_without_an_end_is_not_an_endless_loop() {
     assert_eq!(start_with(|world| world.set(0x3c, 0x0310_9809)), Ok(BLOCKS));
     // The interrupts are missing, and the list is a circle.
     let circle = start_with(|world| {
-        world.set(0x98, 0x8405);
+        world.set(0x98, 0xc005);
         world.set(0x3c, 0x0310_9809);
     });
     assert_eq!(circle, Err(DriverError::NoInterrupt));
@@ -89,9 +90,13 @@ fn list_of_capabilities_without_an_end_is_not_an_endless_loop() {
 
 #[test]
 fn part_at_an_address_that_does_not_exist_is_an_error() {
-    // The address 2 is empty, and the numbers 6 and more do not exist.
+    // The address 2 is empty, and the numbers 6 and more do not exist. The
+    // settings after the last address can contain all numbers.
     for number in [2, 6, 7, 255] {
-        let result = start_with(|world| world.set(0x74, number));
+        let result = start_with(|world| {
+            world.set(0x74, number);
+            world.set(0x28, 0xfeb0_0000);
+        });
         assert_eq!(result, Err(DriverError::NoRegisters), "{number}");
     }
     // The last address has no place for an upper half.
@@ -120,7 +125,7 @@ fn disk_that_does_not_do_its_part_of_the_start_is_an_error() {
         ),
         (|world| world.buffers = 0, DriverError::NoQueue),
         (|world| world.buffers = 2, DriverError::NoQueue),
-        (|world| world.set(0x98, 0x8405), DriverError::NoInterrupt),
+        (|world| world.set(0x98, 0xc005), DriverError::NoInterrupt),
         (
             |world| world.refuses_interrupt = true,
             DriverError::NoInterrupt,
