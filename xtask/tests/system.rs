@@ -672,6 +672,15 @@ fn other_programs_work_while_the_disk_does_a_request() {
     system.wait_for("TEST PASSED");
 }
 
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn disk_works_when_no_memory_is_free() {
+    // One program can use all memory of this small machine.
+    let test = Content::ProgramTest("disk-full-memory");
+    let mut system = System::start_image(Firmware::Bios, test, &["-m", "64M"]);
+    system.wait_for("TEST PASSED");
+}
+
 /// A disk that has only the interface from before version 1 of virtio.
 const OLD_DISK: [&str; 2] = ["-global", "virtio-blk-pci.disable-modern=on"];
 

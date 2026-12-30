@@ -46,6 +46,12 @@ fn size_that_changes_between_two_reads_is_never_mixed() {
 }
 
 #[test]
+fn size_that_changes_all_the_time_is_an_error() {
+    let result = start_with(|world| world.changes_always = true);
+    assert_eq!(result, Err(DriverError::BrokenDevice));
+}
+
+#[test]
 fn machine_without_a_disk_is_an_error() {
     let network = start_with(|world| world.set(0, 0x1000_1af4));
     assert_eq!(network, Err(DriverError::NoDevice));
@@ -55,10 +61,10 @@ fn machine_without_a_disk_is_an_error() {
 
 #[test]
 fn disk_without_the_registers_of_version_1_is_an_error() {
-    let changes: [fn(&mut World); 8] = [
+    let changes: [fn(&mut World); 11] = [
         // There are no capabilities.
         |world| world.set(0x04, 0x4000 << 16),
-        |world| world.set(0x34, 0),
+        |world| world.set(0x34, 0b11),
         // One of the three parts is missing.
         |world| world.set(0x70, 0x0810_a809),
         |world| world.set(0xa8, 0x0814_4c09),
@@ -70,6 +76,11 @@ fn disk_without_the_registers_of_version_1_is_an_error() {
         },
         |world| world.set(0x7c, 55),
         |world| world.set(0xb4, 0),
+        // The register to notify the device is at the bytes 12 and 13.
+        |world| world.set(0xb4, 13),
+        // An odd place for this register.
+        |world| world.set(0xb8, 1),
+        |world| world.set(0x58, 7),
     ];
     for (number, change) in changes.into_iter().enumerate() {
         let result = start_with(change);

@@ -65,6 +65,8 @@ pub(super) struct World {
     pub(super) sectors: u64,
     /// The size of the disk when the driver reads the second half of it.
     pub(super) new_sectors: Option<u64>,
+    /// The size changes at each read.
+    pub(super) changes_always: bool,
     pub(super) refuses_reset: bool,
     pub(super) refuses_features: bool,
     pub(super) refuses_interrupt: bool,
@@ -89,6 +91,8 @@ pub(super) struct World {
     pub(super) completed: (u32, u16),
     /// The disk stops at the next request.
     pub(super) stops: bool,
+    /// The disk stops after the next result, with the same interrupt.
+    pub(super) stops_after: bool,
     /// The number of interrupts without a reason before the next result.
     pub(super) old_interrupts: u32,
     given: u16,
@@ -142,6 +146,7 @@ impl World {
             buffers: 256,
             sectors: BLOCKS * 8 + 7,
             new_sectors: None,
+            changes_always: false,
             refuses_reset: false,
             refuses_features: false,
             refuses_interrupt: false,
@@ -157,6 +162,7 @@ impl World {
             result: None,
             completed: (0, 1),
             stops: false,
+            stops_after: false,
             old_interrupts: 0,
             given: 0,
             done: 0,
@@ -199,7 +205,7 @@ impl World {
             (0x1c, 0),
             (0x20, 0xc000_000c),
             (0x24, 0x80),
-            (0x34, 0x98),
+            (0x34, 0x99),
             // The interrupts: two of them, turned off and blocked. The table is
             // at the address 1.
             (0x98, 0x4001 << 16 | 0xc011),
@@ -262,6 +268,9 @@ impl World {
                 {
                     self.sectors = sectors;
                     self.version += 1;
+                }
+                if self.changes_always {
+                    self.version = self.version.wrapping_add(1);
                 }
                 number(&value[bytes(place, size)])
             }
@@ -411,10 +420,10 @@ impl World {
             let entry = list + 16 * next;
             let address = number(self.device_read(entry, 8));
             let length = number(self.device_read(entry + 8, 4));
-            let marks = number(self.device_read(entry + 12, 2));
-            assert!(marks < 4);
-            buffers.push((address, usize::try_from(length).unwrap(), marks & 2 != 0));
-            if marks & 1 == 0 {
+            let bits = number(self.device_read(entry + 12, 2));
+            assert!(bits < 4);
+            buffers.push((address, usize::try_from(length).unwrap(), bits & 2 != 0));
+            if bits & 1 == 0 {
                 break;
             }
             next = number(self.device_read(entry + 14, 2));
@@ -617,6 +626,9 @@ impl Machine for Simulated {
                 world.common[20] |= 0x40;
             } else {
                 world.work();
+                if world.stops_after {
+                    world.common[20] |= 0x40;
+                }
             }
             world.interrupt = world.can_interrupt();
         }

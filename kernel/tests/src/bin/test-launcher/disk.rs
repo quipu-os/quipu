@@ -9,8 +9,8 @@ use program::messages::call::{
 use program::messages::disk::{self, BLOCK_SIZE, DiskError, LARGEST_COUNT, Request};
 use program::messages::start::{DEVICE_RIGHT, LOG_RIGHT, START_RIGHT};
 use program::{
-    NewProgram, access_copy, connection_new, line, memory_new, port_new, program_give, program_new,
-    program_start, send, time,
+    NewProgram, access_copy, connection_new, line, memory_new, notify, port_new, program_give,
+    program_new, program_start, send, time,
 };
 
 use crate::tools::{Starter, file, map, number, set_number};
@@ -56,26 +56,25 @@ impl Disk {
         }
     }
 
-    /// Sends a request that gives this access.
+    /// Sends a request that gives this access. Returns the result and the
+    /// access that came back.
     fn ask_with(
         &self,
         request: Request,
         access: Option<Index>,
-    ) -> Result<Result<u64, DiskError>, CallError> {
+    ) -> Result<(Result<u64, DiskError>, Option<Index>), CallError> {
         let numbers = request.numbers();
         let answer = send(self.connection, Message { numbers, access })?;
         assert_eq!(answer.access.is_some(), access.is_some());
-        Ok(disk::result(answer.numbers))
+        Ok((disk::result(answer.numbers), answer.access))
     }
 
-    /// Sends a request with a copy of the memory.
+    /// Sends a request with the memory.
     fn ask(&mut self, request: Request) -> Result<u64, DiskError> {
+        let (result, access) = self.ask_with(request, Some(self.memory)).unwrap();
         // The answer gives the access back, but its index can be different.
-        let numbers = request.numbers();
-        let access = Some(self.memory);
-        let answer = send(self.connection, Message { numbers, access }).unwrap();
-        self.memory = answer.access.unwrap();
-        disk::result(answer.numbers)
+        self.memory = access.unwrap();
+        result
     }
 
     /// Returns the page with a block of the last request.
@@ -211,10 +210,13 @@ pub(crate) fn wrong_messages() {
         (write, port()),
         (read, only_read()),
     ] {
-        let result = disk.ask_with(request, access);
-        assert_eq!(result, Ok(Err(DiskError::BadMemory)));
+        let (result, _) = disk.ask_with(request, access).unwrap();
+        assert_eq!(result, Err(DiskError::BadMemory));
     }
-    assert_eq!(disk.ask_with(write, only_read()), Ok(Ok(0)));
+    let (result, _) = disk.ask_with(write, only_read()).unwrap();
+    assert_eq!(result, Ok(0));
+    // A notice is not a request.
+    notify(disk.connection, 2).unwrap();
     // The places in the table of the driver do not run out.
     for _ in 0..1000 {
         assert_eq!(disk.ask(read), Ok(0));
@@ -243,6 +245,21 @@ pub(crate) fn other_programs() {
     );
     assert!(longest > 100_000_000, "the disk is not slow");
     assert!(most > 100_000);
+}
+
+/// Uses all memory of the machine before the first request. The driver has all
+/// that it needs since its start.
+pub(crate) fn full_memory() {
+    let mut disk = Disk::start();
+    assert_eq!(disk.ask(Request::Blocks), Ok(BLOCKS));
+    let mut size = 4 << 20;
+    while size >= PAGE_SIZE {
+        if memory_new(size).is_err() {
+            size /= 2;
+        }
+    }
+    assert_eq!(disk.write(3, LARGEST_COUNT, 1), Ok(0));
+    disk.check(3, LARGEST_COUNT, |_| 1);
 }
 
 /// Sends requests to a disk that has errors. The driver tells its user about

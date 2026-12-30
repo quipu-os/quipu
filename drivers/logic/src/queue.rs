@@ -20,7 +20,7 @@ pub(crate) const LIST: u64 = 0;
 pub(crate) const TO_DEVICE: u64 = 64;
 pub(crate) const FROM_DEVICE: u64 = 128;
 
-/// The marks of a buffer: there is a next one, and the device writes to it.
+/// The bits of a buffer: there is a next one, and the device writes to it.
 const HAS_NEXT: u16 = 1;
 const DEVICE_WRITES: u16 = 2;
 

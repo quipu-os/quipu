@@ -12,8 +12,8 @@ use core::ptr;
 use driver_logic::machine::{Machine, Memory, MemoryOfMessage, Place};
 use program::messages::call::{CallError, Index, PAGE_SIZE, Use};
 use program::{
-    interrupt_new, memory_device, memory_map, memory_new_for_device, memory_unmap, port_new,
-    receive,
+    access_drop, interrupt_new, memory_device, memory_map, memory_new, memory_new_for_device,
+    memory_unmap, port_new, receive,
 };
 
 /// The address for the memory of a message. The program file is far below it.
@@ -44,15 +44,25 @@ pub struct Shared {
 impl Hardware {
     /// Makes the machine for the driver with this device right.
     ///
+    /// After this, the driver needs no new memory to use the memory of a
+    /// message. Thus it also works when no memory is free.
+    ///
     /// # Errors
     ///
     /// Returns the error of the kernel.
     pub fn new(device_right: Index) -> Result<Self, CallError> {
-        Ok(Self {
+        let mut hardware = Self {
             device_right,
             interrupts: port_new()?,
             free: FIRST_FREE,
-        })
+        };
+        // The kernel makes its table for these addresses at the first use, and
+        // keeps it. One table is sufficient for 2 MiB, and a message has 1 MiB
+        // or less.
+        let page = memory_new(PAGE_SIZE)?;
+        hardware.use_memory(page, PAGE_SIZE, Use::Read, |_| ())?;
+        access_drop(page)?;
+        Ok(hardware)
     }
 
     /// Puts memory at a new address. `size` is a multiple of the size of a page.

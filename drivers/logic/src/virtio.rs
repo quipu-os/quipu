@@ -128,6 +128,7 @@ pub struct Device<M: Machine> {
     notify_place: u64,
     /// The registers for this type of device.
     values: M::Memory,
+    values_size: u64,
     queue: Queue<M::Memory>,
 }
 
@@ -166,14 +167,21 @@ impl<M: Machine> Device<M> {
         common.write_8(STATE, FOUND);
         common.write_8(STATE, FOUND | HAS_DRIVER);
         select_features(&common, kind.features)?;
-        let notify_number = start_queue(&common, address)?;
+        let number = start_queue(&common, address)?;
+        let notify_place = u64::from(number).saturating_mul(parts.notify_distance.into());
+        // The register has 2 bytes.
+        let end = notify_place.saturating_add(2);
+        if !notify_place.is_multiple_of(2) || end > parts.notify.size {
+            return Err(DriverError::NoRegisters);
+        }
         common.write_8(STATE, FOUND | HAS_DRIVER | FEATURES_OK | RUNS);
         Ok(Self {
             machine,
             common,
             notify,
-            notify_place: u64::from(notify_number).saturating_mul(parts.notify_distance.into()),
+            notify_place,
             values,
+            values_size: parts.values.size,
             queue: Queue::new(memory),
         })
     }
@@ -187,8 +195,12 @@ impl<M: Machine> Device<M> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the number changes all the time.
+    /// Returns an error when the device does not have the number, or when the
+    /// number changes all the time.
     pub fn read_64(&self, place: u64) -> Result<u64, DriverError> {
+        if place.saturating_add(8) > self.values_size {
+            return Err(DriverError::NoRegisters);
+        }
         for _ in 0..TRIES {
             let before = self.common.read_8(VERSION_OF_VALUES);
             let low = self.values.read_32(place);
@@ -212,19 +224,29 @@ impl<M: Machine> Device<M> {
         &mut self,
         buffers: [Buffer; COUNT],
     ) -> Result<(), DriverError> {
+        // When the device stopped before this request, no new interrupt comes.
+        self.check_state()?;
         self.queue.give(buffers);
         // The value is the number of the queue.
         self.notify.write_16(self.notify_place, 0);
         while !self.queue.is_complete()? {
             self.machine.wait()?;
             // An interrupt without a complete list can be an old one, or the
-            // device tells that it stopped. A read of the state is slow, so this
-            // occurs only here.
-            if !self.queue.is_complete()? && self.common.read_8(STATE) & NEEDS_RESET != 0 {
-                return Err(DriverError::BrokenDevice);
+            // device tells that it stopped.
+            if !self.queue.is_complete()? {
+                self.check_state()?;
             }
         }
         Ok(())
+    }
+
+    /// Returns an error when the device stopped because of an error.
+    fn check_state(&self) -> Result<(), DriverError> {
+        if self.common.read_8(STATE) & NEEDS_RESET == 0 {
+            Ok(())
+        } else {
+            Err(DriverError::BrokenDevice)
+        }
     }
 }
 

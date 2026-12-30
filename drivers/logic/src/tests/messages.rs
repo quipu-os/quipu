@@ -210,6 +210,17 @@ fn driver_stops_when_the_device_breaks_the_rules() {
 }
 
 #[test]
+fn driver_stops_when_the_device_stopped_after_the_last_request() {
+    let machine = Simulated::new();
+    let mut disk = machine.start().unwrap();
+    machine.0.borrow_mut().stops_after = true;
+    assert_eq!(send(&mut disk, Request::Flush, None), Ok(0));
+    // The only interrupt came already. A driver that waits now waits for ever.
+    let result = disk.answer(Message::new(Request::Flush.numbers()));
+    assert_eq!(result, Err(DriverError::BrokenDevice));
+}
+
+#[test]
 fn queue_works_after_its_largest_number() {
     let machine = Simulated::new();
     let mut disk = machine.start().unwrap();

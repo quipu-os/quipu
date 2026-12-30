@@ -199,8 +199,8 @@ impl<M: MemoryOfMessage> Disk<M> {
     }
 }
 
-/// The memory comes from the sender of the message, so an error of the kernel
-/// is an error of the sender.
+/// The memory comes from the sender of the message, and the driver needs no new
+/// memory to use it. So an error of the kernel is an error of the sender.
 const fn bad_memory(_: CallError) -> DiskError {
     DiskError::BadMemory
 }

@@ -41,6 +41,7 @@ fn run(_: u64) -> u32 {
         "device" => devices::device_and_interrupt,
         "disk-and-programs" => disk::other_programs,
         "disk-errors" => disk::errors,
+        "disk-full-memory" => disk::full_memory,
         "disk-random" => disk::random,
         "disk-read" => disk::read,
         "disk-stopped" => disk::stopped_driver,

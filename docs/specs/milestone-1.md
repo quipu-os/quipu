@@ -431,6 +431,13 @@ the first number is an error, or 0.
 | Terminal | Keyboard driver | A key goes down or up |
 | Disk driver | Store | Number of blocks, read, write, flush |
 
+- In a message with contents, one number has a place for "which part changed".
+  In this milestone it is always 0, which means "not known". Later, a program
+  can use it for a small change in a very large file.
+- The terminal uses the US keyboard layout. It shows text only: a control
+  character other than a new line or a tab becomes a visible sign. Thus the text
+  in a file cannot change the screen in a surprising way.
+
 The messages to the disk driver:
 
 | No. | Message | Numbers | Memory | Answer |
@@ -456,13 +463,6 @@ The messages to the disk driver:
 - When the device breaks the rules of virtio, the driver stops. The store then
   gets the error `OTHER_STOPPED`, and the launcher shows that the driver
   stopped.
-
-- In a message with contents, one number has a place for "which part changed".
-  In this milestone it is always 0, which means "not known". Later, a program
-  can use it for a small change in a very large file.
-- The terminal uses the US keyboard layout. It shows text only: a control
-  character other than a new line or a tab becomes a visible sign. Thus the text
-  in a file cannot change the screen in a surprising way.
 
 ### Programs
 
