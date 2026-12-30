@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The start image: the file with the bootloader and the kernel.
+//! The start image: the file with the bootloader, the kernel and the first
+//! programs.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -13,16 +14,58 @@ const IMAGE_SIZE: u64 = 48 << 20;
 const PARTITION_START: &str = "1M";
 const PARTITION_SECTORS: &str = "96256";
 
-/// Builds the kernel and writes the start image to `image`.
-///
-/// With a `test`, the image contains the test kernel, which does this one test
-/// after its start. `kernel/src/machine/tests.rs` has the names of the tests.
+/// What a start image contains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Content<'name> {
+    /// The system for a user: the kernel, the launcher and the programs.
+    System,
+    /// The test kernel without a program. It does the test with this name.
+    /// `kernel/src/machine/tests.rs` has the names.
+    KernelTest(&'name str),
+    /// The normal kernel with a different launcher, which does the test with
+    /// this name. `kernel/tests/src/bin/test-launcher/main.rs` has the names.
+    ProgramTest(&'name str),
+}
+
+impl<'name> Content<'name> {
+    /// Returns the packages with the programs, and each program: its name in
+    /// the build, and its name in the start image.
+    const fn programs(self) -> (&'static [&'static str], &'static [[&'static str; 2]]) {
+        match self {
+            Self::System => (
+                &["launcher", "programs"],
+                &[
+                    ["launcher", "launcher"],
+                    ["adder", "adder"],
+                    ["asker", "asker"],
+                ],
+            ),
+            Self::KernelTest(_) => (&[], &[]),
+            Self::ProgramTest(_) => (
+                &["kernel-tests"],
+                &[
+                    ["test-launcher", "launcher"],
+                    ["test-program", "test-program"],
+                ],
+            ),
+        }
+    }
+
+    const fn test(self) -> Option<&'name str> {
+        match self {
+            Self::System => None,
+            Self::KernelTest(test) | Self::ProgramTest(test) => Some(test),
+        }
+    }
+}
+
+/// Builds the kernel and the programs, and writes the start image to `image`.
 ///
 /// # Errors
 ///
 /// Returns an error when a build step fails, or when the checksum of Limine is
 /// wrong.
-pub fn build(image: &Path, test: Option<&str>) -> Result<()> {
+pub fn build(image: &Path, content: Content) -> Result<()> {
     let target = repository().join("target");
     fs::create_dir_all(&target)?;
     // Two builds use the same files in `target`, also when they are in two
@@ -31,14 +74,39 @@ pub fn build(image: &Path, test: Option<&str>) -> Result<()> {
     one_build.lock()?;
 
     let limine = limine::files(&target.join("limine"))?;
-    let kernel = build_kernel(test.is_some())?;
-
     let files = image.with_extension("files");
     fs::create_dir_all(&files)?;
+    let mut copied = Vec::new();
+
+    let features: &[&str] = match content {
+        Content::KernelTest(_) => &["tests"],
+        Content::System | Content::ProgramTest(_) => &[],
+    };
+    let programs = build_for_quipu(&["kernel"], features)?;
+    copied.push(files.join("kernel"));
+    fs::copy(programs.join("kernel"), files.join("kernel"))?;
+    let (packages, names) = content.programs();
+    if !packages.is_empty() {
+        build_for_quipu(packages, &[])?;
+    }
+    let mut modules = String::new();
+    for [name, name_in_image] in names {
+        let file = files.join(name_in_image);
+        fs::copy(programs.join(name), &file)?;
+        copied.push(file);
+        modules = format!("{modules}    module_path: boot():/{name_in_image}\n");
+    }
+
     let configuration = files.join("limine.conf");
-    let command_line = test.map_or(String::new(), |test| format!("test={test}"));
+    let command_line = content
+        .test()
+        .map_or(String::new(), |test| format!("test={test}"));
     // Old data in the memory shows an error that zeros would hide.
-    let old_data = if test.is_some() { "yes" } else { "no" };
+    let old_data = if content.test().is_some() {
+        "yes"
+    } else {
+        "no"
+    };
     fs::write(
         &configuration,
         format!(
@@ -50,9 +118,10 @@ randomise_memory: {old_data}
     protocol: limine
     path: boot():/kernel
     cmdline: {command_line}
-"
+{modules}"
         ),
     )?;
+    copied.push(configuration);
 
     // A different QEMU can use the old image, so that file does not change.
     let result = image;
@@ -79,7 +148,7 @@ randomise_memory: {old_data}
     output(
         mtools("mcopy")
             .arg(limine.join("limine-bios.sys"))
-            .args([&configuration, &kernel])
+            .args(&copied)
             .arg("::/"),
     )?;
     output(
@@ -92,23 +161,24 @@ randomise_memory: {old_data}
     Ok(())
 }
 
-fn build_kernel(test: bool) -> Result<PathBuf> {
+/// Builds packages for the target of Quipu, and returns the folder with the
+/// programs.
+fn build_for_quipu(packages: &[&str], features: &[&str]) -> Result<PathBuf> {
     let target = repository().join("target");
+    let mut build = cargo();
+    build.args(["build", "--quiet", "--locked", "--release"]);
+    for package in packages {
+        build.args(["--package", package]);
+    }
+    for feature in features {
+        build.args(["--features", feature]);
+    }
     output(
-        cargo()
-            .args([
-                "build",
-                "--quiet",
-                "--locked",
-                "--release",
-                "--package",
-                "kernel",
-            ])
+        build
             .args(["--target", "x86_64-unknown-none", "--target-dir"])
-            .arg(&target)
-            .args(test.then_some("--features=tests")),
+            .arg(&target),
     )?;
-    Ok(target.join("x86_64-unknown-none/release/kernel"))
+    Ok(target.join("x86_64-unknown-none/release"))
 }
 
 fn make_partition(image: &Path) -> Result<()> {

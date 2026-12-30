@@ -8,10 +8,13 @@
 )]
 
 mod clock;
+mod hardware;
 mod interrupts;
 mod limine;
 mod memory;
 mod processor;
+mod programs;
+mod protection;
 mod serial;
 #[cfg(feature = "tests")]
 mod tests;
@@ -21,9 +24,11 @@ use core::arch::naked_asm;
 use core::fmt::{Arguments, Display, Formatter, Result as FormatResult};
 use core::panic::PanicInfo;
 
+use kernel_logic::kernel::StartError as LauncherError;
 use kernel_logic::map::MapError;
 use kernel_logic::pages::AddError;
 
+use limine::StartFiles;
 use memory::Memory;
 use serial::log;
 #[cfg(feature = "tests")]
@@ -46,6 +51,8 @@ enum StartError {
     MemoryList(AddError),
     /// The memory map of the kernel cannot have one of its pages.
     MemoryMap(MapError),
+    /// The launcher cannot start.
+    Launcher(LauncherError),
 }
 
 impl From<AddError> for StartError {
@@ -70,6 +77,10 @@ impl Display for StartError {
             Self::NoMemory => formatter.write_str("the machine has too little memory"),
             Self::MemoryList(error) => write!(formatter, "the list of memory is wrong: {error:?}"),
             Self::MemoryMap(error) => write!(formatter, "the memory map is wrong: {error:?}"),
+            Self::Launcher(LauncherError::NoLauncher) => {
+                formatter.write_str("the start image has no launcher")
+            }
+            Self::Launcher(error) => write!(formatter, "the launcher cannot start: {error:?}"),
         }
     }
 }
@@ -89,31 +100,44 @@ extern "C" fn kernel_start() -> ! {
 
 extern "C" fn run() -> ! {
     serial::start();
-    match start() {
-        Ok((memory, timer)) => after_start(memory, &timer),
-        Err(error) => stop_with_error(format_args!("{error}")),
-    }
+    let error = match start() {
+        Ok(ready) => after_start(ready),
+        Err(error) => error,
+    };
+    stop_with_error(format_args!("{error}"))
+}
+
+/// The machine after the start of the kernel.
+struct Ready {
+    memory: Memory,
+    timer: Timer,
+    files: StartFiles,
 }
 
 /// Takes the control of the machine from Limine.
-fn start() -> Result<(Memory, Timer), StartError> {
+fn start() -> Result<Ready, StartError> {
     interrupts::start();
     limine::check()?;
     clock::start()?;
     log!("Quipu OS {}", env!("CARGO_PKG_VERSION"));
     limine::log_loader()?;
     clock::log_date()?;
-    let memory = Memory::start()?;
+    let files = StartFiles::read()?;
+    let memory = Memory::start(files.memory())?;
     log!("memory: {} KiB are free", memory.free_bytes() / 1024);
     let timer = Timer::start()?;
     log!("the kernel is ready");
-    Ok((memory, timer))
+    Ok(Ready {
+        memory,
+        timer,
+        files,
+    })
 }
 
-/// There is no program to start yet.
+/// Starts the launcher. Returns only with an error.
 #[cfg(not(feature = "tests"))]
-fn after_start(_: Memory, _: &Timer) -> ! {
-    processor::stop()
+fn after_start(ready: Ready) -> StartError {
+    programs::start(ready.memory, ready.timer, &ready.files)
 }
 
 /// Writes the error to the log and stops the machine. The checks search for

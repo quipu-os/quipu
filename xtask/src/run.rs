@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::Stdio;
 
+use crate::image::Content;
 use crate::machine::{self, Firmware};
 use crate::{Result, disk, image, repository};
 
@@ -23,7 +24,7 @@ pub fn run(firmware: Firmware) -> Result<()> {
     let target = repository().join("target");
     fs::create_dir_all(&target)?;
     let start = target.join("start.img");
-    image::build(&start, None)?;
+    image::build(&start, Content::System)?;
     let store = repository().join("disk.img");
     disk::prepare(&store)?;
 

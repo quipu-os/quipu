@@ -12,7 +12,12 @@ use core::ffi::{CStr, c_char};
 use core::ops::Range;
 use core::ptr;
 
+use kernel_logic::kernel::{StartError as LauncherError, StartFile, StartImage, StartScreen};
+use kernel_logic::pages::{PAGE_SIZE, Page};
+use messages::start::{COMMAND_LINE_SIZE, FILES, InfoError, NAME_SIZE, Screen};
+
 use super::StartError;
+use super::processor::address;
 use super::serial::log;
 
 /// The version of the protocol that the kernel uses.
@@ -160,31 +165,234 @@ static KERNEL_ADDRESS: Request<KernelAddress> =
 #[unsafe(link_section = ".requests")]
 static MEMORY: Request<MemoryList> = Request::new(0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62);
 
-#[cfg(feature = "tests")]
 #[repr(C)]
 struct CommandLine {
     revision: u64,
     text: *const c_char,
 }
 
-#[cfg(feature = "tests")]
 #[used]
 #[unsafe(link_section = ".requests")]
 static COMMAND_LINE: Request<CommandLine> =
     Request::new(0x4b16_1536_e598_651e, 0xb390_ad4a_2f1f_303a);
 
-/// Returns the command line of the kernel.
+#[repr(C)]
+struct Modules {
+    revision: u64,
+    count: u64,
+    files: *const *const Module,
+}
+
+/// The start of the structure for a file. The kernel does not use the rest.
+#[repr(C)]
+struct Module {
+    revision: u64,
+    address: *const u8,
+    size: u64,
+    path: *const c_char,
+}
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MODULES: Request<Modules> = Request::new(0x3e7e_2797_02be_32af, 0xca1c_4f3b_d128_0cee);
+
+#[repr(C)]
+struct Screens {
+    revision: u64,
+    count: u64,
+    forms: *const *const ScreenForm,
+}
+
+/// The start of the structure for a screen. The kernel does not use the rest.
+#[repr(C)]
+struct ScreenForm {
+    address: *const u8,
+    width: u64,
+    height: u64,
+    pitch: u64,
+    bits: u16,
+    kind: u8,
+    red_size: u8,
+    red: u8,
+    green_size: u8,
+    green: u8,
+    blue_size: u8,
+    blue: u8,
+}
+
+/// The kind of a screen with a number for each color.
+const RGB: u8 = 1;
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static SCREENS: Request<Screens> = Request::new(0x9d58_27dc_d881_dd75, 0xa314_8604_f6fa_b11b);
+
+/// A text in the memory of the kernel. The text of Limine is in memory that
+/// gets a new use.
+struct Text<const SIZE: usize> {
+    bytes: [u8; SIZE],
+    size: usize,
+}
+
+impl<const SIZE: usize> Text<SIZE> {
+    const EMPTY: Self = Self {
+        bytes: [0; SIZE],
+        size: 0,
+    };
+
+    fn new(text: &str) -> Result<Self, StartError> {
+        let mut bytes = [0; SIZE];
+        let place = bytes.get_mut(..text.len());
+        place
+            .ok_or(StartError::Launcher(LauncherError::BadImage(
+                InfoError::TooLarge,
+            )))?
+            .copy_from_slice(text.as_bytes());
+        Ok(Self {
+            bytes,
+            size: text.len(),
+        })
+    }
+
+    fn text(&self) -> &str {
+        let bytes = self.bytes.get(..self.size).unwrap_or_default();
+        str::from_utf8(bytes).unwrap_or_default()
+    }
+}
+
+struct StoredFile {
+    name: Text<NAME_SIZE>,
+    /// The physical address.
+    start: u64,
+    size: u64,
+}
+
+impl StoredFile {
+    const EMPTY: Self = Self {
+        name: Text::EMPTY,
+        start: 0,
+        size: 0,
+    };
+}
+
+/// The files of the start image, the screen and the command line.
+pub(super) struct StartFiles {
+    files: [StoredFile; FILES],
+    count: usize,
+    screen: Option<StartScreen>,
+    command_line: Text<COMMAND_LINE_SIZE>,
+}
+
+impl StartFiles {
+    /// Copies the answers of Limine. The caller must do this before the kernel
+    /// uses the memory that contains them.
+    pub(super) fn read() -> Result<Self, StartError> {
+        let offset = direct_map_offset()?;
+        let mut start = Self {
+            files: [const { StoredFile::EMPTY }; FILES],
+            count: 0,
+            screen: screen(offset),
+            command_line: Text::EMPTY,
+        };
+        // SAFETY: The reference ends with this function.
+        if let Some(line) = unsafe { COMMAND_LINE.answer() } {
+            // SAFETY: The text ends with this function.
+            start.command_line = Text::new(unsafe { text(line.text) })?;
+        }
+        // SAFETY: The reference ends with this function.
+        let Some(modules) = (unsafe { MODULES.answer() }) else {
+            return Ok(start);
+        };
+        let count = usize::try_from(modules.count).unwrap_or(usize::MAX);
+        for index in 0..count {
+            // SAFETY: The list has `count` entries.
+            let entry = unsafe { modules.files.add(index) };
+            // SAFETY: Limine wrote the address of each entry.
+            let entry = unsafe { entry.read() };
+            // SAFETY: The address points to a correct entry.
+            let module = unsafe { &*entry };
+            // SAFETY: The text ends with this function.
+            let path = unsafe { text(module.path) };
+            let place = start.files.get_mut(index);
+            *place.ok_or(StartError::Launcher(LauncherError::BadImage(
+                InfoError::TooLarge,
+            )))? = StoredFile {
+                name: Text::new(path.rsplit('/').next().unwrap_or(path))?,
+                start: address(module.address).wrapping_sub(offset),
+                size: module.size,
+            };
+            start.count = index.saturating_add(1);
+        }
+        Ok(start)
+    }
+
+    /// Returns the physical memory of each file. The last page of a file has no
+    /// other data.
+    pub(super) fn memory(&self) -> impl Iterator<Item = Range<u64>> + Clone {
+        self.files.iter().take(self.count).map(|file| {
+            let end = file.start.saturating_add(file.size);
+            file.start..end.next_multiple_of(PAGE_SIZE)
+        })
+    }
+
+    /// Returns all that the launcher gets.
+    pub(super) fn image(&self) -> StartImage<'_, impl Iterator<Item = StartFile<'_>> + Clone> {
+        StartImage {
+            files: self.files.iter().take(self.count).map(|file| StartFile {
+                name: file.name.text(),
+                start: Page::with(file.start),
+                size: file.size,
+            }),
+            screen: self.screen,
+            command_line: self.command_line.text(),
+        }
+    }
+
+    /// Returns the command line of the kernel.
+    #[cfg(feature = "tests")]
+    pub(super) fn command_line(&self) -> &str {
+        self.command_line.text()
+    }
+}
+
+/// Returns the first screen, when a program can draw on it: each point has 32
+/// bits, and each color has 8 of them.
+fn screen(offset: u64) -> Option<StartScreen> {
+    // SAFETY: The reference ends with this function.
+    let screens = unsafe { SCREENS.answer() }?;
+    if screens.count == 0 {
+        return None;
+    }
+    // SAFETY: The list has at least one entry.
+    let form = unsafe { screens.forms.read() };
+    // SAFETY: Limine wrote the address of a correct entry.
+    let form = unsafe { &*form };
+    let sizes = [form.red_size, form.green_size, form.blue_size];
+    if form.kind != RGB || form.bits != 32 || sizes != [8; 3] {
+        return None;
+    }
+    Some(StartScreen {
+        address: address(form.address).wrapping_sub(offset),
+        form: Screen {
+            width: form.width,
+            height: form.height,
+            pitch: form.pitch,
+            offset: 0,
+            bits: 32,
+            colors: [form.red, form.green, form.blue],
+        },
+    })
+}
+
+/// Returns a text of Limine. A text that is not UTF-8 is empty.
 ///
 /// # Safety
 ///
-/// The text is in memory that the kernel uses again after the start. The
-/// caller must not keep it until then.
-#[cfg(feature = "tests")]
-pub(super) unsafe fn command_line<'start>() -> Option<&'start str> {
-    // SAFETY: The caller has the same duty.
-    let line = unsafe { COMMAND_LINE.answer() }?;
+/// The pointer must be from Limine. The text is in memory that the kernel uses
+/// again after the start, and the caller must not keep it until then.
+unsafe fn text<'start>(text: *const c_char) -> &'start str {
     // SAFETY: Limine gives a text that ends with a zero.
-    unsafe { CStr::from_ptr(line.text) }.to_str().ok()
+    unsafe { CStr::from_ptr(text) }.to_str().unwrap_or_default()
 }
 
 /// Checks that Limine supports the protocol of the kernel. Without this, the
@@ -211,15 +419,11 @@ pub(super) fn log_loader() -> Result<(), StartError> {
         1 | 2 => "UEFI",
         _ => "unknown firmware",
     };
-    // SAFETY: Limine gives a text that ends with a zero.
-    let name = unsafe { CStr::from_ptr(loader.name) };
-    // SAFETY: Limine gives a text that ends with a zero.
-    let version = unsafe { CStr::from_ptr(loader.version) };
-    log!(
-        "started by {} {} with {firmware}",
-        name.to_str().unwrap_or("?"),
-        version.to_str().unwrap_or("?")
-    );
+    // SAFETY: The text ends with this function.
+    let name = unsafe { text(loader.name) };
+    // SAFETY: The text ends with this function.
+    let version = unsafe { text(loader.version) };
+    log!("started by {name} {version} with {firmware}");
     Ok(())
 }
 
