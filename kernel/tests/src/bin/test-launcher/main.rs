@@ -39,6 +39,7 @@ fn run(_: u64) -> u32 {
     let name = tools::info().command_line().trim_start_matches("test=");
     let test = match name {
         "device" => devices::device_and_interrupt,
+        "disk-and-programs" => disk::other_programs,
         "disk-errors" => disk::errors,
         "disk-random" => disk::random,
         "disk-read" => disk::read,

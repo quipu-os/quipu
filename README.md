@@ -17,9 +17,10 @@ its own part.
 ## Status
 
 The project is at its start. The kernel starts in QEMU and runs programs, which
-send messages to each other and write to a log. There is no screen, keyboard or
-disk yet. The library that keeps the files and their history is in
-[store](store), and its tests run on Linux.
+send messages to each other and write to a log. One of them is the driver of the
+disk, but no other program uses it yet. There is no screen or keyboard. The
+library that keeps the files and their history is in [store](store), and its
+tests run on Linux.
 
 The first milestone is a text shell in a virtual machine (QEMU, 64-bit x86).
 There, two programs change your files, and you undo the changes of only one.

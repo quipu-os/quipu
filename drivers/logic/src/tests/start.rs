@@ -5,6 +5,7 @@
 use messages::call::CallError;
 
 use super::machine::{BLOCKS, FLUSH, Simulated, VERSION_1, World};
+use crate::machine::Place;
 use crate::virtio::DriverError;
 
 /// Changes the machine, and returns the result of the start.
@@ -141,4 +142,20 @@ fn disk_without_a_flush_is_an_error() {
     // Without it, the driver cannot know when data is safe.
     let result = start_with(|world| world.features = VERSION_1);
     assert_eq!(result, Err(DriverError::NoFeature));
+}
+
+#[test]
+fn driver_gets_the_full_pages_that_contain_the_registers() {
+    let place = |address, size| Place { address, size };
+    for (registers, pages, distance) in [
+        (place(0x5000, 0x1000), place(0x5000, 0x1000), 0),
+        (place(0x5000, 56), place(0x5000, 0x1000), 0),
+        (place(0x5010, 0x1000), place(0x5000, 0x2000), 0x10),
+        (place(0x5ff0, 16), place(0x5000, 0x1000), 0xff0),
+        (place(0x5ff8, 16), place(0x5000, 0x2000), 0xff8),
+    ] {
+        assert_eq!(registers.pages(), Some((pages, distance)), "{registers:?}");
+    }
+    assert_eq!(place(0x5010, u64::MAX).pages(), None);
+    assert_eq!(place(0x5000, u64::MAX).pages(), None);
 }

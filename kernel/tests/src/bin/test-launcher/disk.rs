@@ -2,16 +2,18 @@
 
 //! The disk driver, with the messages that the store sends to it.
 
-use kernel_tests::block_number;
-use program::messages::call::{CallError, FIRST_LIMIT, Index, Level, Message, Rights, Use};
+use kernel_tests::{Role, block_number};
+use program::messages::call::{
+    CallError, FIRST_LIMIT, Index, Level, Message, PAGE_SIZE, Rights, Use,
+};
 use program::messages::disk::{self, BLOCK_SIZE, DiskError, LARGEST_COUNT, Request};
 use program::messages::start::{DEVICE_RIGHT, LOG_RIGHT, START_RIGHT};
 use program::{
     NewProgram, access_copy, connection_new, line, memory_new, port_new, program_give, program_new,
-    program_start, send,
+    program_start, send, time,
 };
 
-use crate::tools::{file, map, number, set_number};
+use crate::tools::{Starter, file, map, number, set_number};
 
 /// The virtual disk has 1 GiB.
 const BLOCKS: u64 = (1 << 30) / BLOCK_SIZE;
@@ -217,6 +219,30 @@ pub(crate) fn wrong_messages() {
     for _ in 0..1000 {
         assert_eq!(disk.ask(read), Ok(0));
     }
+}
+
+/// Reads from a slow disk. A program at the lower level works at the same time,
+/// because the driver sleeps until the interrupt comes.
+pub(crate) fn other_programs() {
+    let mut disk = Disk::start();
+    let memory = memory_new(PAGE_SIZE).unwrap();
+    let page = map(memory, PAGE_SIZE, Use::ReadWrite);
+    Starter::new().start(Role::Count, 0, &[memory]);
+    let (first, count) = (0, LARGEST_COUNT);
+    let mut longest = 0;
+    let mut most = 0;
+    for _ in 0..4 {
+        let (start, before) = (time().0, number(page, 0));
+        assert_eq!(disk.ask(Request::Read { first, count }), Ok(0));
+        longest = longest.max(time().0 - start);
+        most = most.max(number(page, 0) - before);
+    }
+    line!(
+        "a read of {} ms: the program counted {most} steps",
+        longest / 1_000_000
+    );
+    assert!(longest > 100_000_000, "the disk is not slow");
+    assert!(most > 100_000);
 }
 
 /// Sends requests to a disk that has errors. The driver tells its user about

@@ -78,16 +78,11 @@ impl Machine for Hardware {
     }
 
     fn registers(&mut self, place: Place) -> Result<Shared, CallError> {
-        // The kernel gives only full pages.
-        let in_page = place.address % PAGE_SIZE;
-        let start = place.address.saturating_sub(in_page);
-        let size = place.size.checked_add(in_page);
-        let size = size.and_then(|size| size.checked_next_multiple_of(PAGE_SIZE));
-        let size = size.ok_or(CallError::BadArgument)?;
-        let (memory, _) = memory_device(self.device_right, start, size)?;
-        let pages = self.map(memory, size)?;
+        let (pages, distance) = place.pages().ok_or(CallError::BadArgument)?;
+        let (memory, _) = memory_device(self.device_right, pages.address, pages.size)?;
+        let pages = self.map(memory, pages.size)?;
         Ok(Shared {
-            address: pages.address.saturating_add(in_page),
+            address: pages.address.saturating_add(distance),
             size: place.size,
         })
     }

@@ -2,7 +2,7 @@
 
 //! What a driver needs from the machine.
 
-use messages::call::{CallError, Index, Use};
+use messages::call::{CallError, Index, PAGE_SIZE, Use};
 
 /// Memory that a device or a different program can read or change at any time:
 /// the registers of a device, or normal memory that they share.
@@ -39,6 +39,22 @@ pub struct Place {
     pub address: u64,
     /// The size in bytes.
     pub size: u64,
+}
+
+impl Place {
+    /// Returns the full pages that contain the registers, and the distance of
+    /// the first register from the start of these pages. The kernel gives only
+    /// full pages. Returns `None` when a number is too large.
+    #[must_use]
+    pub fn pages(self) -> Option<(Self, u64)> {
+        let distance = self.address % PAGE_SIZE;
+        let size = self.size.checked_add(distance)?;
+        let pages = Self {
+            address: self.address.checked_sub(distance)?,
+            size: size.checked_next_multiple_of(PAGE_SIZE)?,
+        };
+        Some((pages, distance))
+    }
 }
 
 /// What each driver needs from the machine.

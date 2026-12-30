@@ -661,6 +661,17 @@ fn error_of_the_disk_goes_to_the_user_of_the_driver() {
     system.wait_for("TEST PASSED");
 }
 
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn other_programs_work_while_the_disk_does_a_request() {
+    // QEMU gives 4 MiB each second, so a read of 1 MiB needs 250 ms.
+    let slow = ["-set", "drive.store.throttling.bps-read=4194304"];
+    let test = Content::ProgramTest("disk-and-programs");
+    let mut system = System::start_image(Firmware::Bios, test, &slow);
+    println!("{}", system.wait_for("the program counted"));
+    system.wait_for("TEST PASSED");
+}
+
 /// A disk that has only the interface from before version 1 of virtio.
 const OLD_DISK: [&str; 2] = ["-global", "virtio-blk-pci.disable-modern=on"];
 
