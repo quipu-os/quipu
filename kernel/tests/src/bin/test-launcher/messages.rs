@@ -96,11 +96,11 @@ pub(crate) fn time_and_timer() {
     let (start, utc) = time();
     line!("2 seconds start, UTC {utc}");
     timer(port, 1, start + 2_000_000_000).unwrap();
-    timer(port, 2, start + 5_000_000).unwrap();
-    timer(port, 3, start + 500_000_000).unwrap();
+    timer(port, 2, start + 300_000_000).unwrap();
+    timer(port, 3, start + 1_000_000_000).unwrap();
     timer(port, 3, NEVER).unwrap();
     timer(port, 4, 0).unwrap();
-    for (mark, end) in [(4, 0), (2, 5_000_000), (1, 2_000_000_000)] {
+    for (mark, end) in [(4, 0), (2, 300_000_000), (1, 2_000_000_000)] {
         let (message, received) = receive(port, None).unwrap();
         assert_eq!((message.numbers[0], received.mark), (1, mark));
         let (now, same_utc) = time();
