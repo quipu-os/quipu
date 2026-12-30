@@ -892,6 +892,13 @@ fn timer_of_a_stopped_program_goes_away() {
     let stops = test.port(launcher);
     let port = test.port(launcher);
     let connection = test.connection(launcher, port, 5);
+    // A timer of a different program stays.
+    let own = Request::Timer {
+        port,
+        mark: 6,
+        time: 1 << 40,
+    };
+    test.call(launcher, own).unwrap();
     let before = test.free();
     for _ in 0..40 {
         let given = test.copy(launcher, connection);
@@ -926,6 +933,11 @@ fn timer_of_a_stopped_program_goes_away() {
     let [_, ports, marks, _] = test.free();
     assert_eq!(ports, before[1] + 40);
     assert_eq!(marks, before[2]);
+    test.receive(launcher, port);
+    test.now = 1 << 40;
+    test.kernel.next(test.now);
+    let output = test.received(launcher).unwrap().unwrap();
+    assert_eq!(output.received.unwrap().mark, 6);
 }
 
 #[test]
