@@ -18,6 +18,8 @@
 #[cfg(target_os = "none")]
 mod devices;
 #[cfg(target_os = "none")]
+mod disk;
+#[cfg(target_os = "none")]
 mod memory;
 #[cfg(target_os = "none")]
 mod messages;
@@ -37,6 +39,14 @@ fn run(_: u64) -> u32 {
     let name = tools::info().command_line().trim_start_matches("test=");
     let test = match name {
         "device" => devices::device_and_interrupt,
+        "disk-and-programs" => disk::other_programs,
+        "disk-errors" => disk::errors,
+        "disk-full-memory" => disk::full_memory,
+        "disk-random" => disk::random,
+        "disk-read" => disk::read,
+        "disk-stopped" => disk::stopped_driver,
+        "disk-write" => disk::write,
+        "disk-wrong-messages" => disk::wrong_messages,
         "faults" => programs::faults,
         "limit" => memory::limit,
         "long-calls" => programs::long_calls,

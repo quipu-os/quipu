@@ -225,6 +225,8 @@ fn random_calls_never_break_the_kernel() {
         // The first program gets the port that all others can use.
         test.start_at(Level::Program, STOPS, &[shared_port]);
         test.receive(launcher, STOPS);
+        // Memory for a device never becomes free memory.
+        let mut for_devices = 0;
         for _ in 0..1000 {
             if random.below(20) == 0 {
                 let number = random.below(33);
@@ -263,6 +265,9 @@ fn random_calls_never_break_the_kernel() {
                 None => true,
             };
             good[usize::try_from(call.rax).unwrap()] += u32::from(is_good);
+            if is_good && call.rax == 9 && call.rdi != 0 {
+                for_devices += call.rsi / 4096;
+            }
         }
         for slot in 1..PROGRAMS {
             if let Some(program) = &test.kernel.resources.programs[slot] {
@@ -281,7 +286,7 @@ fn random_calls_never_break_the_kernel() {
         }
         // The shared port went away with the first program.
         let [pages, ports, marks, blocks] = before;
-        let expected = [pages, ports - 1, marks, blocks];
+        let expected = [pages - for_devices, ports - 1, marks, blocks];
         assert_eq!(test.free(), expected, "seed {seed}");
     }
     // Otherwise the numbers are not good enough for this test.

@@ -1,0 +1,16 @@
+[package]
+name = "drivers"
+description = "The drivers of Quipu OS. Each one is a separate program"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+driver-logic = { path = "logic" }
+program = { path = "../libs/program" }
+
+[lints]
+workspace = true

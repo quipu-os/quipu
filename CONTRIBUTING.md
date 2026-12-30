@@ -18,7 +18,7 @@ that your work is not lost.
    cargo clippy --workspace --all-targets --locked -- -D warnings
    cargo clippy --package kernel --target x86_64-unknown-none --locked -- -D warnings
    cargo clippy --package kernel --target x86_64-unknown-none --features tests --locked -- -D warnings
-   cargo clippy --package launcher --package programs --package kernel-tests --target x86_64-unknown-none --locked -- -D warnings
+   cargo clippy --package launcher --package drivers --package programs --package kernel-tests --target x86_64-unknown-none --locked -- -D warnings
    cargo clippy --package program --target x86_64-unknown-none --locked -- -D warnings
    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
    RUSTDOCFLAGS="-D warnings" cargo doc --package program --target x86_64-unknown-none --no-deps --locked

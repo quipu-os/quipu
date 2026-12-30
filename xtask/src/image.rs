@@ -19,6 +19,8 @@ const PARTITION_SECTORS: &str = "96256";
 pub enum Content<'name> {
     /// The system for a user: the kernel, the launcher and the programs.
     System,
+    /// The system for a user, but the disk driver has an error.
+    BrokenDriver,
     /// The test kernel without a program. It does the test with this name.
     /// `kernel/src/machine/tests.rs` has the names.
     KernelTest(&'name str),
@@ -33,19 +35,30 @@ impl<'name> Content<'name> {
     const fn programs(self) -> (&'static [&'static str], &'static [[&'static str; 2]]) {
         match self {
             Self::System => (
-                &["launcher", "programs"],
+                &["launcher", "drivers", "programs"],
                 &[
                     ["launcher", "launcher"],
+                    ["disk-driver", "disk-driver"],
+                    ["adder", "adder"],
+                    ["asker", "asker"],
+                ],
+            ),
+            Self::BrokenDriver => (
+                &["launcher", "kernel-tests", "programs"],
+                &[
+                    ["launcher", "launcher"],
+                    ["broken-driver", "disk-driver"],
                     ["adder", "adder"],
                     ["asker", "asker"],
                 ],
             ),
             Self::KernelTest(_) => (&[], &[]),
             Self::ProgramTest(_) => (
-                &["kernel-tests"],
+                &["kernel-tests", "drivers"],
                 &[
                     ["test-launcher", "launcher"],
                     ["test-program", "test-program"],
+                    ["disk-driver", "disk-driver"],
                 ],
             ),
         }
@@ -53,7 +66,7 @@ impl<'name> Content<'name> {
 
     const fn test(self) -> Option<&'name str> {
         match self {
-            Self::System => None,
+            Self::System | Self::BrokenDriver => None,
             Self::KernelTest(test) | Self::ProgramTest(test) => Some(test),
         }
     }
@@ -80,7 +93,7 @@ pub fn build(image: &Path, content: Content) -> Result<()> {
 
     let features: &[&str] = match content {
         Content::KernelTest(_) => &["tests"],
-        Content::System | Content::ProgramTest(_) => &[],
+        Content::System | Content::BrokenDriver | Content::ProgramTest(_) => &[],
     };
     let programs = build_for_quipu(&["kernel"], features)?;
     copied.push(files.join("kernel"));

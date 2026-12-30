@@ -278,7 +278,9 @@ pub enum Request {
     /// with all rights.
     MemoryNew {
         /// The device right. With it, the pages are in one piece, and the first
-        /// number of the output is their physical address.
+        /// number of the output is their physical address. They never become
+        /// free memory, because a device can still write to them when its driver
+        /// stopped.
         device: Option<Index>,
         /// The size in bytes, up to [`LARGEST_PIECE`].
         size: u64,

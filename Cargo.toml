@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "drivers",
+    "drivers/logic",
     "kernel",
     "kernel/logic",
     "kernel/tests",

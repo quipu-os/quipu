@@ -3,6 +3,21 @@
 version = 4
 
 [[package]]
+name = "driver-logic"
+version = "0.1.0"
+dependencies = [
+ "messages",
+]
+
+[[package]]
+name = "drivers"
+version = "0.1.0"
+dependencies = [
+ "driver-logic",
+ "program",
+]
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [

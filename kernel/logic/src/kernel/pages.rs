@@ -116,6 +116,13 @@ impl<M: Machine> Kernel<'_, M> {
             maker: Some(id),
         };
         let message = self.give_block(id, block, Rights::ALL)?;
+        if device.is_some() {
+            // The device can write to these pages at any time, also after its
+            // driver stopped. Thus they never become free memory.
+            for number in 0..count {
+                self.memory.hold(Page::with(address).after(number));
+            }
+        }
         Ok(Message {
             numbers: [address, 0, 0, 0],
             ..message

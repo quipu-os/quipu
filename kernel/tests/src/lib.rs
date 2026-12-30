@@ -9,6 +9,14 @@
 
 #![no_std]
 
+/// Returns one of the 512 numbers in a block of the test data for the disk.
+/// Each block, place and seed gives a different number.
+#[must_use]
+pub const fn block_number(block: u64, index: u64, seed: u64) -> u64 {
+    // The index has 9 bits, and the seed has fewer than 16.
+    seed << 48 | block << 9 | index
+}
+
 /// What `test-program` does. It is in the low 8 bits of its start number, and
 /// the other bits are a number for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
