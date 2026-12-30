@@ -145,6 +145,28 @@ pub(crate) fn endless_loops() {
     assert!(counts[0] > counts[1] / 4 && counts[1] > counts[0] / 4);
 }
 
+/// A program with long kernel calls gets no more time than an endless loop.
+pub(crate) fn long_calls() {
+    let starter = Starter::new();
+    let memory = memory_new(PAGE_SIZE).unwrap();
+    let page = map(memory, PAGE_SIZE, Use::ReadWrite);
+    let copy = access_copy(memory, Rights::ALL).unwrap();
+    starter.start(Role::Count, 0, &[copy]);
+    let port = port_new().unwrap();
+    let count = || {
+        let start = number(page, 0);
+        timer(port, 1, time().0 + 500_000_000).unwrap();
+        receive(port, None).unwrap();
+        number(page, 0) - start
+    };
+    let alone = count();
+    starter.start(Role::KeepKernelBusy, 0, &[]);
+    let together = count();
+    line!("the loop counted {alone} alone, and {together} with the long calls");
+    // One half is correct. Other work of the computer changes the numbers.
+    assert!(together > alone / 5);
+}
+
 pub(crate) fn registers() {
     let starter = Starter::new();
     // Three programs change the registers at the same time, and take turns.

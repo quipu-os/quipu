@@ -407,7 +407,8 @@ impl Test {
         self.call(program, log)
     }
 
-    /// Returns the number of free pages and of each kind of resource.
+    /// Returns the number of free pages, and how many resources of each kind are
+    /// in use.
     pub(super) fn free(&self) -> [u64; 4] {
         let resources = &self.kernel.resources;
         [

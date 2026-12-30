@@ -791,6 +791,81 @@ fn message_does_not_wait_for_the_turns_of_other_programs() {
 }
 
 #[test]
+fn work_of_the_kernel_takes_time_from_the_turn_of_the_program() {
+    let mut test = Test::new();
+    let (caller, other) = test.two_programs();
+    let mut calls = 0;
+    let mut order = alloc::vec::Vec::new();
+    while order.len() < 4 {
+        let super::super::Next::Run(turn) = test.kernel.next(test.now) else {
+            panic!("two programs are ready");
+        };
+        if order.last() != Some(&turn.program) {
+            order.push(turn.program);
+        }
+        let mut context = turn.context;
+        if turn.program == caller {
+            // The program does almost nothing itself, but the kernel needs one
+            // third of a turn for each call.
+            context.set_call(Request::Time.registers());
+            test.now += 1;
+            test.kernel.pause(context, test.now);
+            test.kernel.call();
+            test.now += TURN / 3;
+            calls += 1;
+        } else {
+            test.now = turn.until;
+            test.kernel.pause(context, test.now);
+        }
+    }
+    assert_eq!(order, [caller, other, caller, other]);
+    assert_eq!(calls, 6);
+}
+
+#[test]
+fn timer_of_a_stopped_program_goes_away() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let stops = test.port(launcher);
+    let port = test.port(launcher);
+    let connection = test.connection(launcher, port, 5);
+    let before = test.free();
+    for _ in 0..40 {
+        let given = test.copy(launcher, connection);
+        let (program, access) = test.start_at(Level::Service, stops, &[given]);
+        let port_of_program = test.port(program);
+        for mark in 0..127 {
+            let port = port_of_program;
+            let time = u64::MAX - 1;
+            test.call(program, Request::Timer { port, mark, time })
+                .unwrap();
+        }
+        let message = Message {
+            numbers: [0; 4],
+            access: Some(port_of_program),
+        };
+        let connection = FIRST;
+        test.start_call(
+            program,
+            Request::Send {
+                connection,
+                message,
+            },
+        );
+        test.receive(launcher, port);
+        let output = test.received(launcher).unwrap().unwrap();
+        let answer = output.received.unwrap().answer.unwrap();
+        test.kernel.stop(program, None);
+        for access in [answer, access] {
+            test.call(launcher, Request::AccessDrop { access }).unwrap();
+        }
+    }
+    let [_, ports, marks, _] = test.free();
+    assert_eq!(ports, before[1] + 40);
+    assert_eq!(marks, before[2]);
+}
+
+#[test]
 fn endless_loop_does_not_stop_the_others_and_a_service_runs_first() {
     let mut test = Test::new();
     let launcher = test.launcher;

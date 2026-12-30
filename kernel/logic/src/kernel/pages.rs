@@ -323,12 +323,14 @@ impl<M: Machine> Kernel<'_, M> {
         rights: Rights,
     ) -> Result<Message, CallError> {
         let is_full = self.resources.blocks.is_full();
-        let program = self.resources.program(id).ok_or(CallError::NoAccess)?;
-        if program.blocks >= BLOCKS_OF_PROGRAM || is_full {
+        let maker = block.maker.and_then(|id| self.resources.program(id));
+        if is_full || maker.is_some_and(|maker| maker.blocks >= BLOCKS_OF_PROGRAM) {
             release_pages(&mut self.memory, &self.machine, &block);
             return Err(CallError::NoMemory);
         }
-        program.blocks = program.blocks.saturating_add(1);
+        if let Some(maker) = block.maker.and_then(|id| self.resources.program(id)) {
+            maker.blocks = maker.blocks.saturating_add(1);
+        }
         let key = self
             .resources
             .blocks

@@ -39,6 +39,7 @@ fn run(_: u64) -> u32 {
         "device" => devices::device_and_interrupt,
         "faults" => programs::faults,
         "limit" => memory::limit,
+        "long-calls" => programs::long_calls,
         "loop" => programs::endless_loops,
         "mark" => messages::mark,
         "messages" => messages::messages,

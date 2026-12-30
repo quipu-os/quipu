@@ -117,8 +117,10 @@ impl Schedule {
         }
     }
 
-    /// Counts the time of the program that ran until now. It must still be ready.
-    pub(crate) fn pause(&mut self, now: u64) {
+    /// Counts the time of the program that ran until now, together with the time
+    /// that the kernel worked for it. Otherwise a program with long kernel calls
+    /// would get more time than the others.
+    pub(crate) fn count_time(&mut self, now: u64) {
         let Some((level, slot, start)) = self.running.take() else {
             return;
         };
@@ -128,9 +130,11 @@ impl Schedule {
         *rest = rest.saturating_sub(now.saturating_sub(start));
         if *rest == 0 {
             *rest = TURN;
+            // A program that waits now is not in the queue.
             let ready = self.queue(level).ready();
-            if !ready.is_empty() {
-                ready.rotate_left(1);
+            let place = ready.iter().position(|other| *other == slot);
+            if let Some(rest) = place.and_then(|place| ready.get_mut(place..)) {
+                rest.rotate_left(1);
             }
         }
     }
@@ -161,7 +165,7 @@ mod tests {
     fn run(schedule: &mut Schedule, now: &mut u64, time: u64) -> Option<usize> {
         let slot = schedule.choose(*now)?.0;
         *now = now.checked_add(time)?;
-        schedule.pause(*now);
+        schedule.count_time(*now);
         Some(slot)
     }
 
@@ -208,7 +212,7 @@ mod tests {
         assert_eq!(schedule.choose(0), None);
         schedule.start(PROGRAM, 1);
         assert_eq!(schedule.choose(0), Some((1, None)));
-        schedule.pause(100 * TURN);
+        schedule.count_time(100 * TURN);
         assert_eq!(schedule.choose(100 * TURN), Some((1, None)));
     }
 
@@ -220,7 +224,7 @@ mod tests {
         run(&mut schedule, &mut now, TURN - 1);
         schedule.remove(PROGRAM, 1);
         assert_eq!(schedule.choose(now), Some((2, Some(now + TURN))));
-        schedule.pause(now + 1);
+        schedule.count_time(now + 1);
         schedule.remove(PROGRAM, 3);
         assert_eq!(schedule.choose(now), Some((2, None)));
     }
@@ -246,7 +250,7 @@ mod tests {
         run(&mut schedule, &mut now, TURN - 10);
         schedule.replace(PROGRAM, 1, 3);
         assert_eq!(schedule.choose(now), Some((3, Some(now + TURN))));
-        schedule.pause(now + 10);
+        schedule.count_time(now + 10);
         schedule.replace(PROGRAM, 3, 1);
         assert_eq!(schedule.choose(now), Some((1, Some(now + 10))));
     }
@@ -263,7 +267,7 @@ mod tests {
             let time = if slot == 1 { TURN / 10 } else { TURN };
             now += time;
             times[slot] += time;
-            schedule.pause(now);
+            schedule.count_time(now);
             if slot == 1 {
                 schedule.remove(PROGRAM, 1);
                 schedule.add(PROGRAM, 1);

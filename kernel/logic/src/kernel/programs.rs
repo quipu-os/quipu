@@ -250,6 +250,9 @@ impl<M: Machine> Kernel<'_, M> {
         if self.running == Some(id) {
             self.running = None;
         }
+        if program.marks != 0 {
+            self.end_timers(id);
+        }
         // The program does not exist any more. Thus an access that it has to
         // itself does nothing now.
         for number in 1..=u8::MAX {

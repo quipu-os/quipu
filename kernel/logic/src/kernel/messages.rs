@@ -195,6 +195,18 @@ impl<M: Machine> Kernel<'_, M> {
         self.next_timer = next;
     }
 
+    /// Ends the timers with a mark that this program made. It can have given
+    /// their port to a program that runs on.
+    pub(super) fn end_timers(&mut self, id: ProgramId) {
+        for key in self.resources.marks.keys() {
+            let mark = self.resources.marks.get_mut(key);
+            if let Some(mark) = mark.filter(|mark| mark.maker == id && mark.timer != NEVER) {
+                mark.timer = NEVER;
+                self.remove_unused_mark(key);
+            }
+        }
+    }
+
     /// Sends a notice. Without its port, the notice goes away.
     pub(super) fn notice(&mut self, key: Key<Mark>, number: u64) {
         let Some(mark) = self.resources.marks.get_mut(key) else {

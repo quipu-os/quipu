@@ -256,6 +256,10 @@ nothing else. It uses one processor core, and each program has one thread.
 - There are two levels: services and programs. A service that is ready always
   runs before a program. In one level, each one gets 5 ms, and then the next one
   runs.
+- The time that the kernel works for a call of a program is a part of the 5 ms of
+  this program. Thus a program with long calls gets no more time than the others.
+  Nothing interrupts a call. The longest one fills 16 MiB with zeros, and needs
+  some milliseconds.
 - A program that waits keeps the rest of its 5 ms. When it is ready again, it is
   the next one in its level. Thus a program with many short messages does not
   wait each time for the full 5 ms of an endless loop, but it also gets not more

@@ -479,6 +479,12 @@ fn endless_loop_does_not_stop_the_other_programs() {
 
 #[test]
 #[ignore = "starts QEMU: use `cargo xtask test`"]
+fn long_kernel_calls_do_not_stop_the_other_programs() {
+    System::start_program_test("long-calls").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
 fn change_of_the_program_does_not_change_a_register() {
     System::start_program_test("registers").wait_for("TEST PASSED");
 }

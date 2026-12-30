@@ -40,11 +40,14 @@ pub enum Role {
     /// Reads the shared memory of access 1 and tries to change it. The result is
     /// the number of mistakes.
     ReadShared,
+    /// Lets the kernel work all the time: gets 4 MiB of memory and releases it,
+    /// again and again.
+    KeepKernelBusy,
 }
 
 impl Role {
     /// All roles.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Stop,
         Self::Answer,
         Self::Send,
@@ -55,6 +58,7 @@ impl Role {
         Self::Fail,
         Self::FindMark,
         Self::ReadShared,
+        Self::KeepKernelBusy,
     ];
 
     /// Returns the start number for this role.

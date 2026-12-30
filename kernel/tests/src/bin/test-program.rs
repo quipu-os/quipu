@@ -23,7 +23,9 @@ mod test_program {
     use program::messages::call::{
         CallError, Index, Level, Message, PAGE_SIZE, Registers, Request, Rights, Use,
     };
-    use program::{memory_map, memory_new, memory_unmap, raw_call, receive, send, time};
+    use program::{
+        access_drop, memory_map, memory_new, memory_unmap, raw_call, receive, send, time,
+    };
 
     program::start!(main);
 
@@ -58,6 +60,9 @@ mod test_program {
             Role::Fail => fail(number),
             Role::FindMark => find_mark(),
             Role::ReadShared => read_shared(),
+            Role::KeepKernelBusy => loop {
+                access_drop(memory_new(4 << 20).unwrap()).unwrap();
+            },
         };
         assert_eq!(OWN.load(Ordering::Relaxed), start);
         result

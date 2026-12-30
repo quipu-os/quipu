@@ -483,6 +483,11 @@ fn file_of_the_start_image_never_becomes_free_memory() {
     for access in [FIRST_FILE, FIRST_FILE.after(1)] {
         test.call(launcher, Request::AccessDrop { access }).unwrap();
     }
+    // The files do not count for the number of pieces of the launcher.
+    for _ in 0..126 {
+        test.memory(launcher, 4096);
+    }
+    let before = before - 126;
     // The kernel cannot write to these pages, so no program can get them.
     assert_eq!(test.kernel.memory.free_pages(), before);
     test.kernel.stop(launcher, None);

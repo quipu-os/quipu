@@ -121,7 +121,6 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     /// since the start in nanoseconds.
     pub fn pause(&mut self, context: Context, now: u64) {
         self.now = now;
-        self.schedule.pause(now);
         if let Some(program) = self.running.and_then(|id| self.resources.program(id)) {
             program.context = context;
         }
@@ -161,6 +160,7 @@ impl<'kernel, M: Machine> Kernel<'kernel, M> {
     /// nanoseconds.
     pub fn next(&mut self, now: u64) -> Next {
         self.now = now;
+        self.schedule.count_time(now);
         self.send_timers();
         self.running = None;
         let next_timer = self.next_timer;
