@@ -102,6 +102,8 @@ pub(crate) fn time_and_timer() {
         assert_eq!((message.numbers[0], received.mark), (1, mark));
         let (now, same_utc) = time();
         assert!(now >= start + end, "the notice {mark} came too early");
+        // The timer with the mark 1 was set first, and must not delay the others.
+        assert!(now < start + end + 1_000_000_000, "{mark} came too late");
         assert_eq!(same_utc, utc);
     }
     line!("2 seconds end");

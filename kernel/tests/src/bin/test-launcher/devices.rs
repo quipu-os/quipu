@@ -3,7 +3,7 @@
 //! The calls for drivers, with the device `edu` of QEMU. It exists only for
 //! tests: <https://www.qemu.org/docs/master/specs/edu.html>.
 
-use program::messages::call::{CallError, PAGE_SIZE, Use};
+use program::messages::call::{CallError, Index, PAGE_SIZE, Use};
 use program::messages::start::{DEVICE_RIGHT, LOG_RIGHT, SCREEN};
 use program::{
     access_drop, interrupt_new, line, memory_device, memory_new_for_device, port_new, receive,
@@ -21,6 +21,8 @@ const COPY_FROM: usize = 0x80;
 const COPY_TO: usize = 0x88;
 const COPY_SIZE: usize = 0x90;
 const COPY_COMMAND: usize = 0x98;
+/// The number of the interrupt after a copy.
+const COPY_INTERRUPT: u32 = 0x100;
 /// The memory of the device, as its own copy function uses it.
 const DEVICE_MEMORY: u64 = 0x4_0000;
 
@@ -85,13 +87,17 @@ pub(crate) fn device_and_interrupt() {
 
     // The device can use the memory and send messages (bits 1 and 2).
     device.write(0x04, device.read(0x04) | 0b110);
-    check_interrupt(device, edu);
-    check_copy(edu);
+    let port = port_new().unwrap();
+    check_interrupt(device, edu, port);
+    check_copy(edu, port);
+    // An interrupt for a port that went away does nothing.
+    access_drop(port).unwrap();
+    edu.write(RAISE_INTERRUPT, 1);
+    edu.write(CLEAR_INTERRUPT, 1);
 }
 
 /// Lets the device send an interrupt.
-fn check_interrupt(device: Registers, edu: Registers) {
-    let port = port_new().unwrap();
+fn check_interrupt(device: Registers, edu: Registers, port: Index) {
     let (address, value) = interrupt_new(DEVICE_RIGHT, port, 7).unwrap();
     // The settings for the interrupt are in a list. Its entries start with
     // their kind, and with the place of the next entry.
@@ -115,15 +121,12 @@ fn check_interrupt(device: Registers, edu: Registers) {
         assert_eq!((message.numbers[0], received.mark), (1, 7));
         edu.write(CLEAR_INTERRUPT, number);
     }
-    // An interrupt for a port that went away does nothing.
-    access_drop(port).unwrap();
-    edu.write(RAISE_INTERRUPT, 1);
-    edu.write(CLEAR_INTERRUPT, 1);
 }
 
 /// Lets the device copy one page to its memory, and then to a second page. This
-/// works only with the correct physical addresses.
-fn check_copy(edu: Registers) {
+/// works only with the correct physical addresses. The device needs 0.1 s for
+/// each copy and then sends an interrupt. No program runs at this time.
+fn check_copy(edu: Registers, port: Index) {
     let size = 2 * PAGE_SIZE;
     let (memory, physical) = memory_new_for_device(DEVICE_RIGHT, size).unwrap();
     let pages: *mut u64 = map(memory, size, Use::ReadWrite);
@@ -131,8 +134,8 @@ fn check_copy(edu: Registers) {
         set_number(pages, index, value);
     }
     for (from, to, command) in [
-        (physical, DEVICE_MEMORY, 0b01),
-        (DEVICE_MEMORY, physical + PAGE_SIZE, 0b11),
+        (physical, DEVICE_MEMORY, 0b101),
+        (DEVICE_MEMORY, physical + PAGE_SIZE, 0b111),
     ] {
         // The upper half of each address is 0, because the machine has less
         // than 4 GiB.
@@ -140,7 +143,10 @@ fn check_copy(edu: Registers) {
             edu.write(place, u32::try_from(value).unwrap());
         }
         edu.write(COPY_COMMAND, command);
-        while edu.read(COPY_COMMAND) & 1 != 0 {}
+        let (_, received) = receive(port, None).unwrap();
+        assert_eq!(received.mark, 7);
+        assert_eq!(edu.read(COPY_COMMAND) & 1, 0, "the copy is complete");
+        edu.write(CLEAR_INTERRUPT, COPY_INTERRUPT);
     }
     let copy = pages.wrapping_add(512);
     for (index, value) in (0..512).zip(0x1000..) {

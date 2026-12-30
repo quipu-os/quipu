@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use xtask::image::Content;
 use xtask::machine::{self, Firmware};
@@ -519,8 +519,12 @@ fn driver_gets_the_memory_and_the_interrupts_of_a_device() {
 #[ignore = "starts QEMU: use `cargo xtask test`"]
 fn timer_of_a_program_is_as_fast_as_the_time_of_the_computer() {
     let mut system = System::start_program_test("time");
-    system.wait_for("2 seconds start");
+    let line = system.wait_for("2 seconds start");
     let start = Instant::now();
+    // The line ends with the UTC time of the start in nanoseconds.
+    let utc: u64 = line.rsplit(' ').next().unwrap().parse().unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    assert!((utc / 1_000_000_000).abs_diff(now.as_secs()) < 10, "{line}");
     system.wait_for("2 seconds end");
     let time = start.elapsed().as_secs_f64();
     assert!((1.9..2.2).contains(&time), "{time} seconds");
