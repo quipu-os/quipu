@@ -235,6 +235,11 @@ nothing else. It uses one processor core, and each program has one thread.
   too.
 - When a program stops, the kernel gets all its memory back. A page that two
   programs share is free when the last one releases it.
+- The program that makes a page pays for it until the page is free, or until this
+  program stops. Thus a program cannot get more memory than its limit when it
+  gives memory to a different program.
+- The rule for write and run is also correct for a page that two programs share:
+  one of them cannot write to it while the other one runs it.
 - New memory always contains zeros.
 - Programs cannot use the registers for fast calculations (SSE and AVX), because
   the kernel would have to save them at each change of the program.
@@ -246,6 +251,10 @@ nothing else. It uses one processor core, and each program has one thread.
 - There are two levels: services and programs. A service that is ready always
   runs before a program. In one level, each one gets 5 ms, and then the next one
   runs.
+- A program that waits keeps the rest of its 5 ms. When it is ready again, it is
+  the next one in its level. Thus a program with many short messages does not
+  wait each time for the full 5 ms of an endless loop, but it also gets not more
+  time than the loop.
 - The kernel gives the time since the start in nanoseconds. It reads the clock
   of the machine one time at the start, as UTC.
 
@@ -275,9 +284,18 @@ from a number.
 | Device right | Get interrupts, the registers of a device, and memory for a device. Only the launcher and the two drivers have it. |
 | Log right | Write to the serial port. Only the launcher and the services have it. |
 
+- An access that a program gives away leaves its table. To keep it, the program
+  first makes a copy. When the call gives an error, the program still has it.
+- A port, an answer and a program have only one owner, so a copy of them is not
+  possible.
+- A copy of an access to memory can have fewer rights, but never more.
+- When nobody has the access to a program any more, a program that runs
+  continues, and one that did not start goes away.
+
 At the start, the kernel gives the launcher these three rights, the memory with
-each file of the start image, and the screen memory. The launcher gives each
-service only what it needs.
+each file of the start image, and the screen memory. The launcher also gets one
+page with the names of the files, the form of the screen and the command line of
+the kernel. It gives each service only what it needs.
 
 The owner of a port sets the mark when it makes a connection. The kernel puts
 the mark on each message from this connection. The sender cannot see or change
@@ -298,6 +316,13 @@ it, also when it gives the connection to a different program.
   sends notices for interrupts, timers and stopped programs. Notices with the
   same mark that wait at a port become one notice, and their numbers are joined
   with OR. Thus a sender cannot fill the memory of the kernel.
+- A port gives the notices that wait before the messages that wait.
+- A message or an answer that gives an access needs a free place in the table of
+  the receiver. Thus `send` needs one free place, and `receive` needs two: one
+  for the access, and one to answer. Without them, the call gives `TABLE_FULL`
+  and does nothing.
+- When the sender stopped before the answer, the answer goes away. This is not an
+  error.
 
 The registers of a kernel call (instruction `syscall`):
 
@@ -310,7 +335,8 @@ The registers of a kernel call (instruction `syscall`):
 | `r12` | `receive`: access of kind answer, or 0 | `receive`: the new answer access, or 0 for a notice |
 | `rcx`, `r11` | | The processor changes them |
 
-All other registers keep their value.
+All other registers keep their value. An output that a call does not use is 0.
+When a call gives an error, only `rax` changes.
 
 #### List of kernel calls
 
@@ -349,6 +375,24 @@ All other registers keep their value.
 When a program does something that is not permitted, for example it reads the
 memory of the kernel, the kernel stops only this program. The launcher gets the
 reason, and the shell shows it.
+
+The kernel has fixed limits, so that no program can fill its memory. At a limit,
+a call gives `NO_MEMORY`.
+
+| What | Limit |
+| ---- | ----- |
+| Programs at the same time | 32 |
+| Ports that one program made | 32 |
+| Marks that one program made | 128 |
+| Pieces of memory that one program made | 128 |
+| Size of one piece of memory, and of one call for it | 16 MiB |
+| Addresses with memory in one program | 256 MiB |
+| Timers | One for each port and mark. A second call replaces the first one. |
+| Interrupts of devices | 32 |
+| Stack of a program | 128 KiB. A stack that becomes longer stops the program. |
+
+For the size of a piece, and for a text of more than 1,024 bytes in `log`, the
+error is `BAD_ARGUMENT`.
 
 #### Messages between the services
 
