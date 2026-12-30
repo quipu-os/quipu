@@ -120,7 +120,8 @@ impl Random {
 
 /// Checks that each object has as many users as its number says, and that each
 /// program that waits is where it must be.
-fn check(test: &Test) {
+fn check(test: &mut Test) {
+    check_schedule(test);
     let objects = &test.kernel.objects;
     let accesses = objects.tables.iter().flatten().copied();
     let accesses: Vec<Access> = accesses.filter(|one| *one != Access::Empty).collect();
@@ -157,6 +158,19 @@ fn check(test: &Test) {
             assert_eq!(port.receiver, Some(program.id));
             assert!(port.senders.first.is_none() && port.notices.first.is_none());
         }
+    }
+}
+
+/// Checks that each program that is ready is in the queue of its level.
+fn check_schedule(test: &mut Test) {
+    for level in [Level::Service, Level::Program] {
+        let mut queue = test.kernel.schedule.ready(level).to_vec();
+        queue.sort_unstable();
+        let programs = test.kernel.objects.programs.iter().flatten();
+        let ready =
+            programs.filter(|program| program.state == State::Ready && program.level == level);
+        let ready: Vec<usize> = ready.map(|program| program.id.slot()).collect();
+        assert_eq!(queue, ready);
     }
 }
 
@@ -243,7 +257,7 @@ fn random_calls_never_break_the_kernel() {
             test.now += random.below(2_000_000);
             test.kernel.pause(context, test.now);
             test.kernel.call();
-            check(&test);
+            check(&mut test);
             let is_good = match test.kernel.objects.program(program) {
                 Some(program) => program.state != State::Ready || program.context.general.rax == 0,
                 None => true,
@@ -254,7 +268,7 @@ fn random_calls_never_break_the_kernel() {
             if let Some(program) = &test.kernel.objects.programs[slot] {
                 let id = program.id;
                 test.kernel.stop(id, Some(Stopped::ByOther));
-                check(&test);
+                check(&mut test);
             }
         }
         while test.received(launcher).is_some() {

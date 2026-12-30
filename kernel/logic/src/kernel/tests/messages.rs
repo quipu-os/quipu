@@ -388,6 +388,16 @@ fn copy_has_fewer_rights_but_never_more() {
     let copy_of_copy = copy(read, Rights::ALL).unwrap().access.unwrap();
     let nothing = Rights::READ_RUN.and(Rights::READ_WRITE);
     assert!(copy(memory, nothing).is_ok(), "read is in both");
+    // The bit 1 is the right to write. No page permits write without read.
+    let mut write_only = Request::AccessCopy {
+        access: memory,
+        rights: Rights::ALL,
+    }
+    .registers();
+    write_only.rsi = 0b10;
+    test.call_with(launcher, write_only);
+    let result = test.result(launcher).unwrap();
+    assert_eq!(result, Err(CallError::BadArgument));
     for memory in [read, copy_of_copy] {
         let map = |usage| Request::MemoryMap {
             memory,
@@ -729,19 +739,50 @@ fn program_can_make_only_its_part_of_the_objects() {
     let access = first;
     test.call(receiver, Request::AccessDrop { access }).unwrap();
     test.port(receiver);
+
+    let new = Request::MemoryNew {
+        device: None,
+        size: 4096,
+    };
+    for _ in 0..128 {
+        test.access(sender, new);
+    }
+    let before = test.free();
+    assert_eq!(test.call(sender, new), Err(CallError::NoMemory));
+    assert_eq!(test.free(), before);
+    test.access(receiver, new);
 }
 
 #[test]
 fn message_does_not_wait_for_the_turns_of_other_programs() {
     let mut test = Test::new();
-    let (receiver, sender) = test.two_programs();
-    // The launcher waits for ever, and starts nothing more. A third program would
-    // be next in the queue, so the sender is the only other one here.
-    test.receive(receiver, FIRST);
+    let launcher = test.launcher;
+    assert_eq!(test.port(launcher), STOPS);
+    let port = test.port(launcher);
+    let connection = test.connection(launcher, port, 5);
+    let receiver = test.start(STOPS, &[port]);
+    let sender = test.start(STOPS, &[connection]);
+    let looping = test.start(STOPS, &[]);
+    test.receive(launcher, STOPS);
+
+    // The receiver waits exactly at the end of its turn. Thus it has a full new
+    // turn, and would go to the end of the queue without the message.
+    let mut context = test.context(receiver).unwrap();
+    let request = Request::Receive {
+        port: FIRST,
+        answer: None,
+    };
+    context.set_call(request.registers());
+    test.now += TURN;
+    test.kernel.pause(context, test.now);
+    test.kernel.call();
+
     test.send(sender, FIRST, 0);
     assert_eq!(test.next(), Some(receiver));
     answer(&mut test, receiver, Message::default());
     assert_eq!(test.next(), Some(sender));
+    // The two did not take the time of the loop.
+    test.context(looping).unwrap();
 }
 
 #[test]
@@ -772,4 +813,5 @@ fn endless_loop_does_not_stop_the_others_and_a_service_runs_first() {
         test.kernel.pause(context, test.now);
     }
     assert_eq!(order, [looping, other, looping, other, launcher]);
+    assert_eq!(test.now, time, "the timer stops the turn of a program");
 }

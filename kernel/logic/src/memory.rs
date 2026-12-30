@@ -111,7 +111,9 @@ impl<'memory> Memory<'memory> {
         self.free.count()
     }
 
-    /// Starts to count the pages of a program.
+    /// Starts to count the pages of a program. This ends the account of the
+    /// program that had the same place before. Nobody pays for its pages that a
+    /// different program still uses.
     pub(crate) fn open(&mut self, owner: ProgramId, limit: u64) {
         if let Some(account) = self.accounts.get_mut(owner.slot()) {
             *account = Account {
@@ -119,14 +121,6 @@ impl<'memory> Memory<'memory> {
                 used: 0,
                 limit,
             };
-        }
-    }
-
-    /// Ends the account of a program. Nobody pays for the pages that a different
-    /// program still uses.
-    pub(crate) fn close(&mut self, owner: ProgramId) {
-        if let Some(account) = self.account(owner) {
-            account.owner = None;
         }
     }
 
@@ -193,8 +187,8 @@ impl<'memory> Memory<'memory> {
     /// `false` when the page would then permit write and run.
     pub(crate) fn start_use(&mut self, page: Page, permission: Permission) -> bool {
         let Some(state) = self.state(page) else {
-            // The registers of a device are never code.
-            return permission != Permission::ReadExecute;
+            // The access to the registers of a device never permits run.
+            return true;
         };
         let (count, other) = match permission {
             Permission::Read => return true,

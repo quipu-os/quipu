@@ -3,7 +3,7 @@
 use ::messages::call::{
     CallError, FIRST_LIMIT, Index, LARGEST_PIECE, Level, Message, Request, Rights, Use,
 };
-use ::messages::start::DEVICE_RIGHT;
+use ::messages::start::{DEVICE_RIGHT, LOG_RIGHT};
 
 use super::machine::{CODE, DATA, FREE, START_PAGES, Test};
 
@@ -171,9 +171,88 @@ fn program_does_not_get_more_memory_than_its_limit() {
     // A map needs pages for its tables.
     let result = test.call(program, map(first, 1 << 40, 4096, Use::Read));
     assert_eq!(result, Err(CallError::NoMemory));
+    // The list of the pages is the last page of the limit.
     test.call(program, Request::AccessDrop { access: second })
         .unwrap();
     test.access(program, new(8));
+    let before = used(&test);
+    test.access(program, new(8));
+    test.access(program, new(8));
+    test.access(program, new(8));
+    test.access(program, new(6));
+    assert_eq!(before - used(&test), 30);
+    assert_eq!(test.call(program, new(9)), Err(CallError::NoMemory));
+    assert_eq!(before - used(&test), 30);
+}
+
+#[test]
+fn page_that_the_machine_does_not_have_costs_nothing() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let port = test.port(launcher);
+    let right = test.copy(launcher, DEVICE_RIGHT);
+    let program = test.start(port, &[right]);
+    let mut last = None;
+    for size in [LARGEST_PIECE, 1 << 20, 1 << 16, 4096] {
+        let device = None;
+        while let Ok(new) = test.call(launcher, Request::MemoryNew { device, size }) {
+            // One large piece, so that there is enough memory after its end.
+            last = last.or(new.access);
+        }
+    }
+    test.receive(launcher, port);
+    test.kernel.memory.open(program, 100);
+    let new = |device, pages: u64| Request::MemoryNew {
+        device,
+        size: pages * 4096,
+    };
+    for device in [None, Some(FIRST)] {
+        for _ in 0..60 {
+            let result = test.call(program, new(device, 2));
+            assert_eq!(result, Err(CallError::NoMemory));
+        }
+    }
+    assert_eq!(test.kernel.memory.free_pages(), 0);
+    let key = test.kernel.objects.take(launcher, last.unwrap());
+    test.kernel.release(key);
+    test.access(program, new(Some(FIRST), 100));
+}
+
+#[test]
+fn new_program_does_not_get_the_pages_of_an_old_one_back() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let port = test.port(launcher);
+    let new = Request::MemoryNew {
+        device: None,
+        size: 60 * 4096,
+    };
+    let connection = test.connection(launcher, port, 5);
+    let (old, _) = test.start_at(Level::Service, port, &[connection]);
+    let access = test.access(old, new);
+    let message = Message {
+        numbers: [0; 4],
+        access: Some(access),
+    };
+    let connection = FIRST;
+    test.start_call(
+        old,
+        Request::Send {
+            connection,
+            message,
+        },
+    );
+    test.receive(launcher, port);
+    let output = test.received(launcher).unwrap().unwrap();
+    let access = output.message.access.unwrap();
+    test.kernel.stop(old, None);
+
+    let (program, _) = test.start_at(Level::Service, port, &[]);
+    assert_eq!(program.slot(), old.slot());
+    test.kernel.memory.open(program, 100);
+    test.access(program, new);
+    test.call(launcher, Request::AccessDrop { access }).unwrap();
+    assert_eq!(test.call(program, new), Err(CallError::NoMemory));
 }
 
 #[test]
@@ -250,6 +329,9 @@ fn page_never_permits_write_and_run_at_the_same_time() {
     let write = map(memory, FREE, 4096, Use::ReadWrite);
     let run = map(memory, 2 * FREE, 2 * 4096, Use::ReadRun);
     let unmap = |address, size| Request::MemoryUnmap { address, size };
+    // This does not work, so the page has no address that permits run.
+    let in_use = map(memory, CODE, 4096, Use::ReadRun);
+    assert_eq!(test.call(launcher, in_use), Err(CallError::BadArgument));
     test.call(launcher, write).unwrap();
     assert_eq!(test.call(launcher, run), Err(CallError::NoAccess));
     test.call(launcher, unmap(FREE, 4096)).unwrap();
@@ -297,6 +379,13 @@ fn device_registers_are_never_memory_of_the_machine() {
         .unwrap();
     let entry = test.entry(launcher, FREE).unwrap();
     assert_eq!(entry & 0x000f_ffff_ffff_f000, 0xe000_0000);
+    // A read by the kernel could change the device.
+    let log = Request::Log {
+        right: LOG_RIGHT,
+        address: FREE,
+        size: 4,
+    };
+    assert_eq!(test.call(launcher, log), Err(CallError::BadArgument));
     // The type of cache 3 is "no cache" (bits 3 and 4).
     assert_eq!(entry & 0b1001_1000, 0b0001_1000);
     let result = test.call(launcher, map(list, 2 * FREE, 4096, Use::ReadRun));
@@ -335,6 +424,13 @@ fn pages_in_the_map_of_one_program_have_a_limit() {
     let size = 4096;
     test.call(launcher, Request::MemoryUnmap { address, size })
         .unwrap();
+    // A call with an error does not count. The second page is in use.
+    for _ in 0..3 {
+        let result = test.call(launcher, map(memory, FREE, 2 * 4096, Use::Read));
+        assert_eq!(result, Err(CallError::NoMemory), "one page is left");
+        let result = test.call(launcher, map(memory, FREE + 4096, 4096, Use::Read));
+        assert_eq!(result, Err(CallError::BadArgument));
+    }
     test.call(launcher, map(memory, FREE, 4096, Use::Read))
         .unwrap();
 }

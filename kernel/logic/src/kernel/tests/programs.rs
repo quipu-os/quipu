@@ -32,11 +32,12 @@ fn launcher_starts_with_its_file_and_its_stack() {
     assert_eq!(context.flags, 0x202, "interrupts are on");
     assert_eq!(context.general, super::super::General::default());
 
-    let mut expected = [0; 512];
-    expected[0x101] = 0x1111;
-    expected[0x102] = 0x2222;
-    assert_eq!(*test.page(launcher, DATA), expected);
-    assert_eq!(*test.page(launcher, DATA + 4096), [0; 512]);
+    let mut first = [0; 512];
+    let mut second = first;
+    first[511] = 0x1111;
+    second[0] = 0x2222;
+    assert_eq!(*test.page(launcher, DATA), first);
+    assert_eq!(*test.page(launcher, DATA + 4096), second);
     assert_eq!(*test.page(launcher, CODE), super::machine::file());
     assert_eq!(*test.page(launcher, context.stack - 4096), [0; 512]);
     assert!(test.entry(launcher, context.stack - (128 << 10)).is_some());
@@ -62,6 +63,14 @@ fn launcher_gets_all_access_that_exists_at_the_start() {
             usage: ::messages::call::Use::Read,
         };
         test.call(launcher, request).unwrap();
+        let write = Request::MemoryMap {
+            memory: INFO,
+            address: 3 * FREE,
+            offset: 0,
+            size: 4096,
+            usage: ::messages::call::Use::ReadWrite,
+        };
+        assert_eq!(test.call(launcher, write), Err(CallError::NoAccess));
         let page = test.page(launcher, FREE);
         let bytes: Vec<u8> = page
             .iter()
@@ -70,7 +79,10 @@ fn launcher_gets_all_access_that_exists_at_the_start() {
         let bytes: [u8; INFO_SIZE] = bytes.try_into().unwrap();
         let info = Info::new(&bytes);
         assert_eq!(info.command_line(), "test=one");
-        assert_eq!(info.screen(), screen);
+        // The screen starts in the middle of a page.
+        let offset = 0x800;
+        let expected = screen.map(|form| Screen { offset, ..form });
+        assert_eq!(info.screen(), expected);
         let files: Vec<_> = info
             .files()
             .map(|(index, file)| (index, file.name))
@@ -102,12 +114,12 @@ fn launcher_gets_all_access_that_exists_at_the_start() {
                 memory: SCREEN,
                 address: 2 * FREE,
                 offset: 0,
-                size: 300 * 4096,
+                size: 301 * 4096,
                 usage: ::messages::call::Use::ReadWrite,
             };
             test.call(launcher, request).unwrap();
-            let entry = test.entry(launcher, 2 * FREE + 299 * 4096).unwrap();
-            let last = 0xc000_0000 + 299 * 4096;
+            let entry = test.entry(launcher, 2 * FREE + 300 * 4096).unwrap();
+            let last = 0xc000_0000 + 300 * 4096;
             assert_eq!(entry & 0x000f_ffff_ffff_f000, last);
             // The type of cache 5 joins writes (bits 3 and 7).
             assert_eq!(entry & 0b1001_1000, 0b1000_1000);
@@ -180,6 +192,24 @@ fn new_program_has_only_the_access_that_the_launcher_gives() {
     test.start_call(new, notify);
     let output = test.received(launcher).unwrap().unwrap();
     assert_eq!(output.received.unwrap().mark, 8);
+}
+
+#[test]
+fn program_with_a_full_table_gets_no_access() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let port = test.port(launcher);
+    let program = test.new_program(port, 3).unwrap();
+    for _ in 0..255 {
+        let access = test.copy(launcher, LOG_RIGHT);
+        test.call(launcher, Request::ProgramGive { program, access })
+            .unwrap();
+    }
+    let access = test.copy(launcher, LOG_RIGHT);
+    let result = test.call(launcher, Request::ProgramGive { program, access });
+    assert_eq!(result, Err(CallError::TableFull));
+    // The launcher still has the access.
+    test.call(launcher, Request::AccessDrop { access }).unwrap();
 }
 
 #[test]
@@ -331,6 +361,22 @@ fn ten_thousand_starts_do_not_use_up_the_memory() {
         test.kernel.machine().left.clear();
     }
     assert_eq!(test.call(launcher, Request::Time).unwrap().access, None);
+}
+
+#[test]
+fn access_to_a_stopped_program_never_means_a_new_one() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let port = test.port(launcher);
+    let (old, access) = test.start_at(Level::Program, port, &[]);
+    let stop = Request::ProgramStop { program: access };
+    test.call(launcher, stop).unwrap();
+    assert!(test.stopped(port).is_some());
+    let new = test.start(port, &[]);
+    assert_eq!(new.slot(), old.slot());
+    test.call(launcher, stop).unwrap();
+    assert_eq!(test.stopped(port), None);
+    assert!(test.context(new).is_some());
 }
 
 #[test]

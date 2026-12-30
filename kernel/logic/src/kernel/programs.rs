@@ -233,14 +233,11 @@ impl<M: Machine> Kernel<'_, M> {
         };
         let level = program.level;
         match program.state {
-            State::New | State::WaitsForAnswer => {}
+            // A program that waits for a message has the port, which goes away
+            // with its other accesses.
+            State::New | State::WaitsForAnswer | State::Receives(_) => {}
             State::Ready => self.schedule.remove(level, id.slot()),
             State::Sends(mark, _) => self.remove_sender(mark, id),
-            State::Receives(port) => {
-                if let Some(port) = self.objects.ports.get_mut(port) {
-                    port.receiver = None;
-                }
-            }
         }
         let place = self.objects.programs.get_mut(id.slot());
         let Some(program) = place.and_then(Option::take) else {
@@ -258,7 +255,6 @@ impl<M: Machine> Kernel<'_, M> {
             }
         }
         self.release_map(&program);
-        self.memory.close(id);
         if let Some(mark) = program.stop_mark {
             if let Some(reason) = reason {
                 self.notice(mark, reason.number());
@@ -297,13 +293,7 @@ impl<M: Machine> Kernel<'_, M> {
             machine: &mut self.machine,
             payer: id,
         };
-        let map = match PageMap::for_program(&mut tables, self.own_map) {
-            Ok(map) => map,
-            Err(error) => {
-                self.memory.close(id);
-                return Err(error.into());
-            }
-        };
+        let map = PageMap::for_program(&mut tables, self.own_map)?;
         if let Some(place) = self.objects.programs.get_mut(id.slot()) {
             *place = Some(Program {
                 id,

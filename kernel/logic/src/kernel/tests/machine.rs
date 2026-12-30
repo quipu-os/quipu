@@ -125,13 +125,13 @@ impl Machine for Simulated {
     }
 }
 
-/// A program file with one page of code, and with 16 bytes of data in two pages.
-/// The data starts in the middle of a page.
+/// A program file with one page of code, and with 16 bytes of data. They are at
+/// the end of one page and at the start of the next one.
 pub(super) fn file() -> [u64; 512] {
     let mut file = [0; 512];
     let parts = [
         [5 << 32 | 1, 0, CODE, 0, 0x1000, 0x1000, 0x1000],
-        [6 << 32 | 1, 0x808, DATA + 0x808, 0, 16, 0x1000, 0x1000],
+        [6 << 32 | 1, 0x808, DATA + 0xff8, 0, 16, 0x1000, 0x1000],
     ];
     file[..8].copy_from_slice(&[
         0x0001_0102_464c_457f,
@@ -193,7 +193,7 @@ impl Test {
                     size: 4096,
                 }),
                 screen: screen.map(|form| StartScreen {
-                    address: 0xc000_0000,
+                    address: 0xc000_0800,
                     form,
                 }),
                 command_line: "test=one",

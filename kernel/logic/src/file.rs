@@ -188,7 +188,6 @@ mod tests {
             (4, u64::MAX - 7, "list behind the end"),
             (6, 0x0039_0040_0000_0000, "different size of an entry"),
             (7, 3, "list longer than the file"),
-            (7, 33, "too many entries"),
             (8, 7 << 32 | 1, "write and run"),
             (8, 1, "no permission"),
             (9, SIZE - 0x1f, "part behind the end of the file"),
@@ -197,7 +196,7 @@ mod tests {
             (10, 0x7fff_ffff_e000, "address behind the end"),
             (10, 0xffff_ffff_8000_0000, "address of the kernel"),
             (10, u64::MAX, "address is too large"),
-            (12, 0x2001, "more in the file than in the memory"),
+            (13, 0x1f, "more in the file than in the memory"),
         ] {
             let mut file = file();
             file[index] = value;
@@ -219,6 +218,17 @@ mod tests {
         file[12] = 0;
         file[13] = 0;
         assert_eq!(read(&file).unwrap().parts().count(), 0);
+    }
+
+    #[test]
+    fn file_with_more_than_32_entries_is_refused() {
+        for (count, correct) in [(32, true), (33, false)] {
+            let mut file = file();
+            file[7] = count;
+            // All other entries are only information.
+            file.resize(8 + 33 * 7, 0);
+            assert_eq!(read(&file).is_some(), correct, "{count}");
+        }
     }
 
     #[test]

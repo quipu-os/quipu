@@ -67,6 +67,12 @@ impl Schedule {
         }
     }
 
+    /// Returns the places of the programs that are ready in this level.
+    #[cfg(test)]
+    pub(crate) fn ready(&mut self, level: Level) -> &[usize] {
+        self.queue(level).ready()
+    }
+
     /// Adds a program that never ran before. It must not be in the queue.
     pub(crate) fn start(&mut self, level: Level, slot: usize) {
         if let Some(rest) = self.rests.get_mut(slot) {
@@ -217,6 +223,18 @@ mod tests {
         schedule.pause(now + 1);
         schedule.remove(PROGRAM, 3);
         assert_eq!(schedule.choose(now), Some((2, None)));
+    }
+
+    #[test]
+    fn new_program_does_not_get_the_turn_of_the_old_one_at_its_place() {
+        let mut schedule = Schedule::new();
+        let mut now = 0;
+        schedule.start(PROGRAM, 1);
+        run(&mut schedule, &mut now, TURN - 1);
+        schedule.remove(PROGRAM, 1);
+        schedule.start(PROGRAM, 1);
+        schedule.start(PROGRAM, 2);
+        assert_eq!(schedule.choose(now), Some((1, Some(now + TURN))));
     }
 
     #[test]
