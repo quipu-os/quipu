@@ -48,6 +48,9 @@ pub(crate) struct Schedule {
     /// The level and the place of the program that runs, and the time when it
     /// started.
     running: Option<(Level, usize, u64)>,
+    /// The program that is now at the place of the one that runs, because that
+    /// one waits for it.
+    partner: Option<usize>,
 }
 
 impl Schedule {
@@ -57,6 +60,7 @@ impl Schedule {
             programs: Queue::new(),
             rests: [TURN; PROGRAMS],
             running: None,
+            partner: None,
         }
     }
 
@@ -111,6 +115,7 @@ impl Schedule {
     /// waits for it now. Thus a message does not wait for the turns of other
     /// programs.
     pub(crate) fn replace(&mut self, level: Level, old: usize, new: usize) {
+        self.partner = Some(new);
         let mut ready = self.queue(level).ready().iter_mut();
         if let Some(place) = ready.find(|slot| **slot == old) {
             *place = new;
@@ -121,6 +126,7 @@ impl Schedule {
     /// that the kernel worked for it. Otherwise a program with long kernel calls
     /// would get more time than the others.
     pub(crate) fn count_time(&mut self, now: u64) {
+        let partner = self.partner.take();
         let Some((level, slot, start)) = self.running.take() else {
             return;
         };
@@ -130,7 +136,10 @@ impl Schedule {
         *rest = rest.saturating_sub(now.saturating_sub(start));
         if *rest == 0 {
             *rest = TURN;
-            // A program that waits now is not in the queue.
+            // The place in the queue goes to the end, also when a different
+            // program has it now. Otherwise two programs could give it to each
+            // other for ever. A program that only waits is not in the queue.
+            let slot = partner.unwrap_or(slot);
             let ready = self.queue(level).ready();
             let place = ready.iter().position(|other| *other == slot);
             if let Some(rest) = place.and_then(|place| ready.get_mut(place..)) {

@@ -78,6 +78,8 @@ const PROGRAM: u64 = 1 << 2;
 const NO_RUN: u64 = 1 << 63;
 /// The bits of an entry that contain the address of a page.
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+/// The first physical address that an entry has no place for.
+pub(crate) const END_OF_ADDRESSES: u64 = 1 << 52;
 
 /// The bits that select one of the types of cache in the last level. The
 /// bootloader sets the types (PAT): 3 is "no cache", and 5 joins writes.

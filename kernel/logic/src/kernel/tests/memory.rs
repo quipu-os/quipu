@@ -391,12 +391,21 @@ fn device_registers_are_never_memory_of_the_machine() {
     let result = test.call(launcher, map(list, 2 * FREE, 4096, Use::ReadRun));
     assert_eq!(result, Err(CallError::NoAccess));
 
+    for (address, size) in [(0xc000_0000, LARGEST_PIECE), ((1 << 52) - 4096, 4096)] {
+        test.call(launcher, request(address, size)).unwrap();
+    }
     for (address, size) in [
         (0x1000, 4096),
         (0xc000_0000, 0),
         (0xc000_0001, 4096),
         (0xc000_0000, 4095),
         (u64::MAX - 4095, 8192),
+        (0xc000_0000, LARGEST_PIECE + 4096),
+        // An entry of the memory map has no place for the bits from 52. Without
+        // them, these are normal pages.
+        ((1 << 52) - 4096, 8192),
+        (1 << 52, 4096),
+        (1 << 62 | 0x1000, 4096),
     ] {
         let result = test.call(launcher, request(address, size));
         assert_eq!(result, Err(CallError::BadArgument), "{address:#x}");

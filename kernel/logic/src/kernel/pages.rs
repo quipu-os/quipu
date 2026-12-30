@@ -13,7 +13,7 @@ use super::pool::Key;
 use super::resources::{Access, BLOCKS_OF_PROGRAM, Block, BlockPages, Program};
 use super::{Kernel, numbers};
 use crate::machine::Machine;
-use crate::map::{Cache, MapError, Mapped, Permission};
+use crate::map::{Cache, END_OF_ADDRESSES, MapError, Mapped, Permission};
 use crate::memory::{Memory, NoMemory, ProgramId, ProgramTables};
 use crate::pages::{PAGE_SIZE, Page};
 
@@ -134,6 +134,8 @@ impl<M: Machine> Kernel<'_, M> {
         let addresses = if (address, size) == (0, 0) {
             let list = self.machine.device_list();
             list.ok_or(CallError::BadArgument)?
+        } else if size > LARGEST_PIECE {
+            return Err(CallError::BadArgument);
         } else {
             address..address.checked_add(size).ok_or(CallError::BadArgument)?
         };
@@ -141,6 +143,7 @@ impl<M: Machine> Kernel<'_, M> {
         if size == 0
             || !size.is_multiple_of(PAGE_SIZE)
             || !addresses.start.is_multiple_of(PAGE_SIZE)
+            || addresses.end > END_OF_ADDRESSES
             || !self.machine.is_device(&addresses)
         {
             return Err(CallError::BadArgument);

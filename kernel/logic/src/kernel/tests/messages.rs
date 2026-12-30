@@ -823,6 +823,69 @@ fn work_of_the_kernel_takes_time_from_the_turn_of_the_program() {
 }
 
 #[test]
+fn two_programs_that_wait_at_the_end_of_their_turns_do_not_stop_the_others() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let own = test.port(launcher);
+    let port = test.port(launcher);
+    let connection = test.connection(launcher, port, 1);
+    let (victim, _) = test.start_at(Level::Program, own, &[]);
+    let (receiver, _) = test.start_at(Level::Program, own, &[port]);
+    let (sender, _) = test.start_at(Level::Program, own, &[connection]);
+    test.start_call(
+        launcher,
+        Request::Receive {
+            port: own,
+            answer: None,
+        },
+    );
+    let message = Message {
+        numbers: [0; 4],
+        access: None,
+    };
+    let mut answer = None;
+    let mut end_of_victim = test.now;
+    let mut turns_of_victim = 0;
+    for _ in 0..100 {
+        let super::super::Next::Run(turn) = test.kernel.next(test.now) else {
+            panic!("the victim is always ready");
+        };
+        let mut context = turn.context;
+        if turn.program == victim {
+            let pause = test.now - end_of_victim;
+            assert!(pause <= 2 * TURN + 1000, "{pause} ns without the victim");
+            test.now = turn.until;
+            end_of_victim = test.now;
+            turns_of_victim += 1;
+            test.kernel.pause(context, test.now);
+            continue;
+        }
+        let request = if turn.program == sender {
+            Request::Send {
+                connection: FIRST,
+                message,
+            }
+        } else {
+            assert_eq!(turn.program, receiver);
+            // The first message comes while the receiver does not wait yet.
+            let request = Request::Receive {
+                port: FIRST,
+                answer: answer.map(|access| (access, message)),
+            };
+            answer = Some(index(2));
+            request
+        };
+        // The turn ends while the kernel works on the call.
+        test.now = turn.until - 100;
+        context.set_call(request.registers());
+        test.kernel.pause(context, test.now);
+        test.kernel.call();
+        test.now += 200;
+    }
+    assert!(turns_of_victim >= 33, "{turns_of_victim} turns");
+}
+
+#[test]
 fn timer_of_a_stopped_program_goes_away() {
     let mut test = Test::new();
     let launcher = test.launcher;

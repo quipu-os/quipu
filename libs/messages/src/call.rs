@@ -293,7 +293,7 @@ pub enum Request {
         device: Index,
         /// The physical address.
         address: u64,
-        /// The size in bytes.
+        /// The size in bytes, up to [`LARGEST_PIECE`].
         size: u64,
     },
     /// Puts pages at an address.

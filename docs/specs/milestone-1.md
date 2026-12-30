@@ -258,8 +258,9 @@ nothing else. It uses one processor core, and each program has one thread.
   runs.
 - The time that the kernel works for a call of a program is a part of the 5 ms of
   this program. Thus a program with long calls gets no more time than the others.
-  Nothing interrupts a call. The longest one fills 16 MiB with zeros, and needs
-  some milliseconds.
+  Nothing interrupts a call. For most programs, the longest one fills 16 MiB with
+  zeros and needs some milliseconds. A service with the log right can write 1,024
+  bytes to the log, which needs up to 0.3 s on a real serial port.
 - A program that waits keeps the rest of its 5 ms. When it is ready again, it is
   the next one in its level. Thus a program with many short messages does not
   wait each time for the full 5 ms of an endless loop, but it also gets not more
