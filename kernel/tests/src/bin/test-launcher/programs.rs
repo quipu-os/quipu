@@ -189,7 +189,13 @@ pub(crate) fn ten_thousand_starts() {
         } else {
             Stopped::Finished(8)
         };
+        // With this page, each second program gets other pages than the program
+        // before it. Thus it fails when the processor still knows the old ones.
+        let page = (number % 2 == 0).then(|| memory_new(PAGE_SIZE).unwrap());
         assert_eq!(starter.run(role, 8, &[]), expected);
+        if let Some(page) = page {
+            access_drop(page).unwrap();
+        }
     }
     let (end, _) = time();
     line!("one start needs {} µs", (end - start) / 10_000_000);
