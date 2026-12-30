@@ -11,7 +11,7 @@ use core::ptr;
 
 use program::messages::Stopped;
 use program::messages::call::{CallError, FIRST_LIMIT, Index, Level, PAGE_SIZE, Rights, Use};
-use program::messages::start::{INFO, INFO_SIZE, Info, LOG_RIGHT, START_RIGHT};
+use program::messages::start::{DEVICE_RIGHT, INFO, INFO_SIZE, Info, LOG_RIGHT, START_RIGHT};
 use program::{
     NewProgram, access_copy, connection_new, line, memory_map, port_new, program_give, program_new,
     program_start, receive, use_log,
@@ -23,9 +23,32 @@ program::start!(main);
 /// is far below it.
 const INFO_ADDRESS: usize = 0x1000_0000;
 
-/// The marks of the notices when a program stopped.
-const ADDER: u64 = 1;
-const ASKER: u64 = 2;
+/// A program of the start image.
+#[derive(Clone, Copy)]
+struct Program {
+    name: &'static str,
+    /// The system needs a restart when a service stops.
+    level: Level,
+    /// The mark of the notice when it stopped.
+    mark: u64,
+}
+
+const DISK_DRIVER: Program = Program {
+    name: "disk-driver",
+    level: Level::Service,
+    mark: 1,
+};
+const ADDER: Program = Program {
+    name: "adder",
+    level: Level::Program,
+    mark: 2,
+};
+const ASKER: Program = Program {
+    name: "asker",
+    level: Level::Program,
+    mark: 3,
+};
+const PROGRAMS: [Program; 3] = [DISK_DRIVER, ADDER, ASKER];
 
 fn main(_: u64) -> u32 {
     use_log(LOG_RIGHT);
@@ -38,29 +61,36 @@ fn main(_: u64) -> u32 {
     }
 }
 
-/// Starts the two programs, and then writes each stop to the log.
+/// Starts the programs, and then writes each stop to the log.
 fn run() -> Result<(), CallError> {
     let info = info()?;
     let stops = port_new()?;
+
+    let copy = |right| access_copy(right, Rights::ALL);
+    let accesses = [port_new()?, copy(DEVICE_RIGHT)?, copy(LOG_RIGHT)?];
+    start(info, DISK_DRIVER, stops, &accesses)?;
 
     // The adder gets the port for its messages and the right to write to the
     // log. The asker gets only the connection to the adder.
     let port = port_new()?;
     let connection = connection_new(port, 1)?;
-    let log = access_copy(LOG_RIGHT, Rights::ALL)?;
-    start(info, "adder", stops, ADDER, &[port, log])?;
-    start(info, "asker", stops, ASKER, &[connection])?;
+    let log = copy(LOG_RIGHT)?;
+    start(info, ADDER, stops, &[port, log])?;
+    start(info, ASKER, stops, &[connection])?;
 
     loop {
         let (message, received) = receive(stops, None)?;
-        let name = if received.mark == ADDER {
-            "adder"
-        } else {
-            "asker"
-        };
+        let mut programs = PROGRAMS.into_iter();
+        let found = programs.find(|program| program.mark == received.mark);
         let [number, ..] = message.numbers;
-        if let Some(reason) = Stopped::from_number(number) {
-            line!("{name} stopped: {reason}");
+        let (Some(Program { name, level, .. }), Some(reason)) =
+            (found, Stopped::from_number(number))
+        else {
+            continue;
+        };
+        match level {
+            Level::Service => line!("{name} stopped: {reason}. Quipu needs a restart."),
+            Level::Program => line!("{name} stopped: {reason}"),
         }
     }
 }
@@ -78,13 +108,8 @@ fn info() -> Result<Info<'static>, CallError> {
 
 /// Starts a program of the start image and gives it these accesses. They have
 /// the indexes 1, 2 and so on there.
-fn start(
-    info: Info,
-    name: &str,
-    port: Index,
-    mark: u64,
-    accesses: &[Index],
-) -> Result<(), CallError> {
+fn start(info: Info, program: Program, stops: Index, accesses: &[Index]) -> Result<(), CallError> {
+    let Program { name, level, mark } = program;
     let mut files = info.files();
     let Some((file, _)) = files.find(|(_, file)| file.name == name) else {
         line!("the start image has no program {name}");
@@ -94,13 +119,13 @@ fn start(
         right: START_RIGHT,
         file,
         limit: FIRST_LIMIT,
-        port,
+        port: stops,
         mark,
     })?;
     for access in accesses {
         program_give(program, *access)?;
     }
-    program_start(program, Level::Program, 0)?;
+    program_start(program, level, 0)?;
     line!("{name} started");
     Ok(())
 }

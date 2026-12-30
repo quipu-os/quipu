@@ -58,10 +58,10 @@ pub(crate) fn info() -> Info<'static> {
     Info::new(unsafe { &*page })
 }
 
-/// The access to the memory with the file of `test-program`.
-pub(crate) fn file() -> Index {
+/// The access to the memory with the file of a program.
+pub(crate) fn file(name: &str) -> Index {
     let mut files = info().files();
-    let file = files.find(|(_, file)| file.name == "test-program");
+    let file = files.find(|(_, file)| file.name == name);
     file.unwrap().0
 }
 
@@ -74,7 +74,7 @@ pub(crate) struct Starter {
 impl Starter {
     pub(crate) fn new() -> Self {
         Self {
-            file: file(),
+            file: file("test-program"),
             stops: port_new().unwrap(),
         }
     }

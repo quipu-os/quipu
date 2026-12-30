@@ -12,8 +12,8 @@
 use core::time::Duration;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
@@ -60,12 +60,23 @@ impl System {
     }
 
     fn start_image(firmware: Firmware, content: Content, options: &[&str]) -> Self {
+        let disk = folder().join("disk.img");
+        Self::start_with_disk(firmware, content, &disk, options)
+    }
+
+    /// Starts an image with a different name for the disk, which says more to
+    /// QEMU than the path of its file.
+    fn start_with_disk(
+        firmware: Firmware,
+        content: Content,
+        disk: &Path,
+        options: &[&str],
+    ) -> Self {
         let folder = folder();
         let image = folder.join("start.img");
         image::build(&image, content).unwrap();
-        let store = folder.join("disk.img");
-        disk::prepare(&store).unwrap();
-        let mut qemu = machine::command(firmware, &image, &store)
+        disk::prepare(&folder.join("disk.img")).unwrap();
+        let mut qemu = machine::command(firmware, &image, disk)
             .unwrap()
             .args(["-display", "none", "-serial", "stdio"])
             .args(options)
@@ -88,6 +99,15 @@ impl System {
             log: Vec::new(),
             folder,
         }
+    }
+
+    /// Stops the machine at once, and starts it again with the same disk.
+    fn restart(mut self, content: Content) -> Self {
+        self.qemu.kill().unwrap();
+        self.qemu.wait().unwrap();
+        // The other files of this test stay, too.
+        self.folder = PathBuf::new();
+        Self::start_image(Firmware::Bios, content, &[])
     }
 
     /// Waits for the next line of the log that contains `text`. A kernel error
@@ -138,7 +158,10 @@ impl Drop for System {
     fn drop(&mut self) {
         let _ = self.qemu.kill();
         let _ = self.qemu.wait();
-        let _ = fs::remove_dir_all(&self.folder);
+        // After a restart, a different machine uses the folder.
+        if !self.folder.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
     }
 }
 
@@ -181,7 +204,8 @@ fn start_image_starts_the_kernel_with_bios() {
 fn start_does_not_write_to_the_disk() {
     for firmware in [Firmware::Uefi, Firmware::Bios] {
         let mut system = System::start(firmware);
-        system.wait_for("the kernel is ready");
+        system.wait_for("the disk has 262144 blocks");
+        system.wait_for("asker stopped");
         // Each write to the empty file would use space on the computer.
         let disk = fs::metadata(system.folder.join("disk.img")).unwrap();
         assert_eq!(disk.blocks(), 0);
@@ -428,7 +452,7 @@ fn launcher_starts_two_programs_that_send_messages() {
     // The kernel starts only the launcher, and gives it the number 1.
     system.wait_for("program 1: adder started");
     system.wait_for("program 1: asker started");
-    system.wait_for("program 2: 20 + 22 = 42");
+    system.wait_for("program 3: 20 + 22 = 42");
     system.wait_for("program 1: asker stopped: it finished with the result 0");
     system.runs_without_error();
 }
@@ -568,4 +592,104 @@ fn message_and_its_answer_need_little_time() {
     println!("{}", system.wait_for("message and answer: "));
     println!("{}", system.wait_for("kernel call: "));
     system.wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn launcher_starts_the_disk_driver() {
+    for firmware in [Firmware::Uefi, Firmware::Bios] {
+        let mut system = System::start(firmware);
+        system.wait_for("program 2: the disk has 262144 blocks");
+        system.wait_for("asker stopped");
+        system.runs_without_error();
+        let log = system.log.join("\n");
+        assert!(!log.contains("restart"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn data_on_the_disk_is_there_after_a_restart() {
+    let mut system = System::start_program_test("disk-write");
+    system.wait_for("the data is safe on the disk");
+    system.wait_for("TEST PASSED");
+
+    // Linux finds the numbers at the same places. The block 1002 is the third
+    // one of a request.
+    let disk = File::open(system.folder.join("disk.img")).unwrap();
+    for block in [0_u64, 1002, 1258, 262_143] {
+        let mut number = [0; 8];
+        disk.read_exact_at(&mut number, block * 4096 + 8 * 5)
+            .unwrap();
+        assert_eq!(u64::from_le_bytes(number), 1 << 48 | block << 9 | 5);
+    }
+
+    let mut system = system.restart(Content::ProgramTest("disk-read"));
+    system.wait_for("read 256 blocks at block 1000: correct");
+    system.wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn disk_has_the_data_of_the_last_write() {
+    System::start_program_test("disk-random").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn disk_driver_refuses_wrong_messages() {
+    System::start_program_test("disk-wrong-messages").wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn error_of_the_disk_goes_to_the_user_of_the_driver() {
+    let folder = folder();
+    let errors = folder.join("errors.conf");
+    // Each flush and each read of the sector 40,000 fails. That is in the block
+    // 5,000.
+    let error = "[inject-error]\nevent = \"none\"\nerrno = \"5\"\nonce = \"off\"\n";
+    let settings =
+        format!("{error}iotype = \"flush\"\n{error}iotype = \"read\"\nsector = \"40000\"\n");
+    fs::write(&errors, settings).unwrap();
+    let disk = folder.join("disk.img");
+    let disk = format!("blkdebug:{}:{}", errors.display(), disk.display());
+    let test = Content::ProgramTest("disk-errors");
+    let mut system = System::start_with_disk(Firmware::Bios, test, Path::new(&disk), &[]);
+    system.wait_for("flush: ");
+    system.wait_for("read: ");
+    system.wait_for("TEST PASSED");
+}
+
+/// A disk that has only the interface from before version 1 of virtio.
+const OLD_DISK: [&str; 2] = ["-global", "virtio-blk-pci.disable-modern=on"];
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn user_of_a_driver_that_stopped_gets_an_error() {
+    let test = Content::ProgramTest("disk-stopped");
+    let mut system = System::start_image(Firmware::Bios, test, &OLD_DISK);
+    system.wait_for("the disk driver stops: the device has no registers for virtio 1");
+    system.wait_for("TEST PASSED");
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn launcher_shows_that_the_disk_driver_cannot_start() {
+    let mut system = System::start_image(Firmware::Bios, Content::System, &OLD_DISK);
+    system.wait_for("the disk driver stops: the device has no registers for virtio 1");
+    system.wait_for(
+        "program 1: disk-driver stopped: it finished with the result 1. Quipu needs a restart.",
+    );
+}
+
+#[test]
+#[ignore = "starts QEMU: use `cargo xtask test`"]
+fn driver_that_fails_does_not_stop_the_kernel() {
+    let mut system = System::start_image(Firmware::Uefi, Content::BrokenDriver, &[]);
+    // Lines of the launcher and of the two programs can come in any order.
+    let line = system.wait_for("program 1: disk-driver stopped: it wrote to memory");
+    assert!(line.ends_with(". Quipu needs a restart."), "{line}");
+    system.wait_for("asker stopped: it finished with the result 0");
+    system.runs_without_error();
 }
