@@ -431,6 +431,32 @@ the first number is an error, or 0.
 | Terminal | Keyboard driver | A key goes down or up |
 | Disk driver | Store | Number of blocks, read, write, flush |
 
+The messages to the disk driver:
+
+| No. | Message | Numbers | Memory | Answer |
+| --- | ------- | ------- | ------ | ------ |
+| 1 | Number of blocks | | | The number of blocks of 4,096 bytes |
+| 2 | Read | First block, number of blocks | To read and write | The data is in the memory |
+| 3 | Write | First block, number of blocks | To read | The disk has the data, but it is not safe yet |
+| 4 | Flush | | | All writes that have an answer are safe |
+
+| No. | Error | Meaning |
+| --- | ----- | ------- |
+| 1 | Unknown message | There is no message with this number |
+| 2 | Bad blocks | A block is not on the disk, or the number of blocks is 0 or more than 256 |
+| 3 | Bad memory | The message gives no memory, or the memory is too small or does not permit this |
+| 4 | Disk error | The disk could not do this. After a write or a flush, nobody knows which data is on the disk. |
+
+- The answer gives the memory back, also with an error. Thus the store uses one
+  piece of memory for all its messages.
+- The driver does one message at a time. It copies the data between the memory
+  of the message and its own memory for the device.
+- A disk that cannot do a flush is an error at the start, because the store
+  could never know that its data is safe.
+- When the device breaks the rules of virtio, the driver stops. The store then
+  gets the error `OTHER_STOPPED`, and the launcher shows that the driver
+  stopped.
+
 - In a message with contents, one number has a place for "which part changed".
   In this milestone it is always 0, which means "not known". Later, a program
   can use it for a small change in a very large file.

@@ -7,11 +7,13 @@
 //! definition.
 //!
 //! - [`call`] has the kernel calls: their numbers, registers and errors.
+//! - [`disk`] has the messages to the disk driver.
 //! - [`start`] has what the kernel gives to the launcher at the start.
 
 #![no_std]
 
 pub mod call;
+pub mod disk;
 pub mod start;
 mod stopped;
 
