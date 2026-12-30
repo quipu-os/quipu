@@ -274,7 +274,7 @@ nothing else. It uses one processor core, and each program has one thread.
   each program, which makes a message faster.
 - The kernel uses IBPB, when the processor has it, at each change from one
   program to a different one. It removes what the processor learned from the
-  program before. A message with its answer then needs about 0.5 µs, which is
+  program before. A message with its answer then needs about 1.2 µs, which is
   fast enough.
 
 - The kernel uses SMEP and SMAP when the processor has them. Then a mistake in
@@ -1159,7 +1159,7 @@ What we know before the work starts, from small test programs on this laptop:
 | ---- | ------ | ------- |
 | QEMU, firmware, Limine and a small kernel, with UEFI | 633 ms | 904 ms |
 | The same with BIOS | 183 ms | 273 ms |
-| Message and answer, with PCID and IBPB | 0.5 µs | not known |
+| Message and answer in the kernel of this repository, with PCID and IBPB | 1.2 µs | not known |
 | Undo of 1,000 files on Linux, 400,000 versions, read from the disk | 90 ms | 127 ms |
 | The same, when you changed each file later | 314 ms | 428 ms |
 | The same, with the data already in memory | 246 ms | 1,453 ms |
