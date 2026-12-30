@@ -149,7 +149,8 @@ pub fn memory_new(size: u64) -> Result<Index, CallError> {
 }
 
 /// Gets new pages in one piece for a device, and returns their physical address
-/// too.
+/// too. The pages never become free memory, so a driver calls this at its start
+/// and keeps them.
 ///
 /// # Errors
 ///

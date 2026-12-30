@@ -505,6 +505,28 @@ fn file_of_the_start_image_never_becomes_free_memory() {
 }
 
 #[test]
+fn memory_for_a_device_never_becomes_free_memory() {
+    let mut test = Test::new();
+    let launcher = test.launcher;
+    let port = test.port(launcher);
+    let right = test.copy(launcher, DEVICE_RIGHT);
+    let before = test.kernel.memory.free_pages();
+    let program = test.start(port, &[right]);
+    test.receive(launcher, port);
+    let new = |pages: u64| Request::MemoryNew {
+        device: Some(FIRST),
+        size: pages * 4096,
+    };
+    // A device can still write to the memory when its driver stopped, and also
+    // when the driver released the memory too early.
+    let access = test.access(program, new(3));
+    test.call(program, Request::AccessDrop { access }).unwrap();
+    test.access(program, new(4));
+    test.kernel.stop(program, None);
+    assert_eq!(before - test.kernel.memory.free_pages(), 7);
+}
+
+#[test]
 fn copy_of_the_code_does_not_permit_write() {
     let mut test = Test::new();
     let launcher = test.launcher;

@@ -243,6 +243,10 @@ nothing else. It uses one processor core, and each program has one thread.
   limit.
 - The memory of the files in the start image and of the screen never becomes free
   memory, because the kernel uses it too.
+- Memory in one piece for a device never becomes free memory either. The device
+  can still write to it after its driver stopped, and nothing stops the device
+  before the next start of the machine. Thus a driver gets this memory one time
+  and keeps it.
 - The rule for write and run is also correct for a page that two programs share:
   one of them cannot write to it while the other one runs it.
 - New memory always contains zeros.
